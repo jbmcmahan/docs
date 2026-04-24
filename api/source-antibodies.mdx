@@ -1,0 +1,223 @@
+---
+title: "Source Antibodies — Kallima API Reference"
+description: "Register and manage parental antibody sequences in Kallima. Source antibodies are the starting point for every therapeutic candidate and humanization workflow."
+---
+
+A source antibody is the parental sequence you bring into Kallima as the starting point for an engineering campaign. It captures the heavy-chain variable region (`vh_sequence`), optionally the light-chain variable region (`vl_sequence`), the species of origin, and the molecular format — either a conventional monoclonal antibody (`mab`) or a single-domain camelid antibody (`nanobody`). Once registered, you link source antibodies to therapeutic candidates to track the lineage from parental sequence through to engineered variants and pipeline results.
+
+<Note>
+  Registering a source antibody does not consume compute credits. It is a metadata write that counts only against your per-minute rate limit and monthly write quota.
+</Note>
+
+---
+
+## Register a source antibody
+
+`POST https://api.kallima.bio/v1/source-antibodies`
+
+Creates a new source antibody record under the specified project. The API validates that the sequences contain only standard single-letter amino-acid codes and enforces the `mab`/`nanobody` constraint: a `mab` requires both `vh_sequence` and `vl_sequence`, while a `nanobody` is single-domain and must omit `vl_sequence`.
+
+<Warning>
+  The `mab` format requires `vl_sequence`. Sending a `mab` body without a light-chain sequence returns `422`. Likewise, sending `vl_sequence` with `molecule_type: "nanobody"` returns `422`.
+</Warning>
+
+### Request body
+
+<ParamField body="project_id" type="string" required>
+  UUID of the project to register this antibody under. The project must belong to your organization; a cross-org ID returns `404`.
+</ParamField>
+
+<ParamField body="name" type="string" required>
+  Display name for the antibody (1–120 characters). This label appears in dashboard views and pipeline result exports.
+</ParamField>
+
+<ParamField body="species_origin" type="string" required>
+  Origin species of the antibody. Must be one of: `mouse`, `rabbit`, `llama`, `human`, `synthetic`, `other`.
+</ParamField>
+
+<ParamField body="molecule_type" type="string" default="mab">
+  Molecular format. Use `mab` for paired VH+VL antibodies and `nanobody` for single-domain VHH antibodies. Defaults to `mab`.
+</ParamField>
+
+<ParamField body="vh_sequence" type="string" required>
+  Heavy-chain variable region amino-acid sequence in single-letter code. Whitespace and newlines are stripped before validation. Must meet the minimum Fv length requirement.
+</ParamField>
+
+<ParamField body="vl_sequence" type="string">
+  Light-chain variable region amino-acid sequence. Required when `molecule_type` is `mab`; must be omitted (or `null`) when `molecule_type` is `nanobody`.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="id" type="string" required>
+  Opaque source antibody identifier (UUID). Use this when linking to therapeutic candidates or referencing chains in variant chain specs.
+</ResponseField>
+
+<ResponseField name="name" type="string" required>
+  Display name as stored.
+</ResponseField>
+
+<ResponseField name="species_origin" type="string" required>
+  The normalized species string (`mouse`, `rabbit`, `llama`, `human`, `synthetic`, or `other`).
+</ResponseField>
+
+<ResponseField name="molecule_type" type="string" required>
+  Either `mab` or `nanobody`.
+</ResponseField>
+
+<ResponseField name="vh_sequence" type="string" required>
+  Heavy-chain variable region as stored (whitespace stripped).
+</ResponseField>
+
+<ResponseField name="vl_sequence" type="string">
+  Light-chain variable region. `null` for nanobodies.
+</ResponseField>
+
+<ResponseField name="project_id" type="string" required>
+  UUID of the project this antibody is registered under.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the record was created.
+</ResponseField>
+
+### Example request
+
+<CodeGroup>
+
+```bash mab (VH + VL)
+curl -X POST https://api.kallima.bio/v1/source-antibodies \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+    "name": "Adalimumab",
+    "species_origin": "mouse",
+    "molecule_type": "mab",
+    "vh_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+    "vl_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK"
+  }'
+```
+
+```bash nanobody (VHH only)
+curl -X POST https://api.kallima.bio/v1/source-antibodies \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+    "name": "anti-TNF VHH",
+    "species_origin": "llama",
+    "molecule_type": "nanobody",
+    "vh_sequence": "QVQLVESGGGLVQAGGSLRLSCAASGRTFSSYAMGWFRQAPGKEREFVAAISWSGGSTYYADSVKGRFTISRDNAKNTVYLQMNSLKPEDTAVYYCNVKDYSSSGWYDYWGQGTLVTVSS"
+  }'
+```
+
+</CodeGroup>
+
+### Example response
+
+```json
+{
+  "id": "a1b2c3d4-e5f6-4789-89ab-cdef01234567",
+  "name": "Adalimumab",
+  "species_origin": "mouse",
+  "molecule_type": "mab",
+  "vh_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+  "vl_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+  "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+  "created_at": "2026-04-21T14:05:00+00:00"
+}
+```
+
+### Idempotency
+
+Send a unique `Idempotency-Key` header with each logical submission. Replaying a request with the same key returns the cached `201` response. Replaying with the same key but a different body returns `409 idempotency_mismatch`.
+
+---
+
+## List source antibodies
+
+`GET https://api.kallima.bio/v1/source-antibodies`
+
+Returns all source antibodies registered under a given project. The `project_id` query parameter is required.
+
+### Query parameters
+
+<ParamField query="project_id" type="string" required>
+  UUID of the project whose source antibodies you want to list. Must belong to your organization.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl "https://api.kallima.bio/v1/source-antibodies?project_id=7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f" \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+### Example response
+
+```json
+[
+  {
+    "id": "a1b2c3d4-e5f6-4789-89ab-cdef01234567",
+    "name": "Adalimumab",
+    "species_origin": "mouse",
+    "molecule_type": "mab",
+    "vh_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+    "vl_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+    "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+    "created_at": "2026-04-21T14:05:00+00:00"
+  }
+]
+```
+
+---
+
+## Fetch a source antibody
+
+`GET https://api.kallima.bio/v1/source-antibodies/{id}`
+
+Returns a single source antibody by its ID.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the source antibody to fetch.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl https://api.kallima.bio/v1/source-antibodies/a1b2c3d4-e5f6-4789-89ab-cdef01234567 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+### Example response
+
+```json
+{
+  "id": "a1b2c3d4-e5f6-4789-89ab-cdef01234567",
+  "name": "Adalimumab",
+  "species_origin": "mouse",
+  "molecule_type": "mab",
+  "vh_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+  "vl_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+  "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+  "created_at": "2026-04-21T14:05:00+00:00"
+}
+```
+
+<Note>
+  The API returns `404 not_found` if the source antibody does not exist **or** if it belongs to a different organization. The two cases are deliberately indistinguishable to prevent tenant enumeration.
+</Note>
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `400` | `bad_request` | Request body is structurally invalid. |
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `402` | `payment_required` | Your plan does not permit this write. |
+| `404` | `not_found` | No source antibody with this ID exists in your organization. |
+| `422` | `unprocessable_entity` | Sequence validation failed, or the `mab`/`nanobody` constraint was violated. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |

@@ -1,0 +1,251 @@
+---
+title: "Troubleshoot Common Kallima API and Job Errors"
+description: "Step-by-step fixes for 401, 402, 409, 429 errors, stuck or failed jobs, expired PDB URLs, and webhook signature verification failures in Kallima."
+---
+
+This page covers the most common errors and unexpected behaviors you may encounter when using Kallima through the dashboard or API. Each section describes what causes the problem and exactly what to do to resolve it.
+
+<AccordionGroup>
+  <Accordion title="401 Unauthorized — missing or invalid API token">
+    A `401` response means the server could not authenticate your request. This happens when your `Authorization` header is missing, malformed, or contains a revoked token.
+
+    **Common causes:**
+
+    - You forgot to include the `Authorization` header entirely.
+    - You passed the token without the `Bearer ` prefix.
+    - The token was deleted or regenerated in **Settings → API Tokens** after you copied it.
+    - You are passing a dashboard session token instead of a Kallima API token (API tokens start with `ab_` and are created in **Settings → API Tokens**).
+
+    **How to fix:**
+
+    1. Open **Settings → API Tokens** in the Kallima dashboard.
+    2. Create a new token if you do not have one, or check that your existing token is still listed.
+    3. Ensure every request includes the header exactly as shown:
+
+    ```http
+    Authorization: Bearer ab_<your_token_here>
+    ```
+
+    4. If you regenerate a token, update it in every environment (local `.env`, CI secrets, deployed services) before retrying.
+
+    <Note>
+      API token creation requires the **Team** plan. If you are on a lower tier, you can only access Kallima through the web dashboard.
+    </Note>
+  </Accordion>
+
+  <Accordion title="402 Payment Required — credit or plan errors">
+    A `402` response covers three distinct billing-related situations. The response body always includes an `error` field that tells you which case you are in.
+
+    **Case 1: `insufficient_credits`**
+
+    Your organization does not have enough credits to submit the requested job.
+
+    - Check your current balance in **Settings → Billing**. The balance shows your subscription credits and purchased credits separately.
+    - If your monthly grant has not refreshed yet, wait until your billing cycle rolls over. Subscription credits are applied at the start of each calendar month.
+    - To unblock yourself immediately, purchase a credit pack from the billing portal. Credit packs are available in 500, 2,500, 10,000, and 50,000 credit sizes and are applied to your account within minutes of purchase.
+
+    **Case 2: `plan_upgrade_required`**
+
+    The job type you are trying to run requires a higher subscription tier than your current plan.
+
+    | Job type | Minimum plan |
+    |----------|-------------|
+    | Humanization, codon optimization | Starter |
+    | Structure prediction, stability | Structure |
+    | Immunogenicity | Complete |
+    | Complex (Boltz-2) | Complete |
+
+    Upgrade your plan in **Settings → Billing** to unlock the pipeline. The upgrade takes effect immediately and your credit balance is updated to reflect the new plan's monthly grant.
+
+    **Case 3: `plan_required`**
+
+    You are on the Free tier and the job you are submitting requires any paid plan. Sign up for Starter or above in **Settings → Billing**.
+  </Accordion>
+
+  <Accordion title="409 Conflict — idempotency key mismatch">
+    If you submit a request with an `Idempotency-Key` header and receive a `409` with a body indicating `idempotency_mismatch`, it means you reused the same key with a different request body.
+
+    **What happened:** Kallima stores the request body fingerprint alongside every idempotency key. If you send the same key again with a different body — for example, a different `variant_id` or different job parameters — the server rejects the second request rather than silently processing a different operation.
+
+    **How to fix:**
+
+    - If you intended to retry the original request (e.g., after a network timeout), resend it with the **exact same body** and the same `Idempotency-Key`.
+    - If you intended to submit a new, different job, generate a new unique idempotency key (a UUID works well) for the new request.
+    - If you are unsure whether the original request succeeded, look up the job using the original key before retrying.
+  </Accordion>
+
+  <Accordion title="409 Conflict — cannot cancel a non-pending job">
+    A `409` on a cancel request means the job has already moved past the `pending` state.
+
+    Cancellation is only possible while a job is in `pending` status, before the compute worker picks it up. Once a job transitions to `running`, `completed`, or `failed`, it can no longer be cancelled.
+
+    **What to do:**
+
+    - If the job is `running`, wait for it to finish. Credits are automatically refunded if the job fails.
+    - If the job has already `completed` or `failed`, there is nothing to cancel. Review the result or check the refund that was applied for a failed job.
+    - To avoid unwanted jobs in the future, verify your request parameters before submitting rather than relying on cancellation.
+  </Accordion>
+
+  <Accordion title="429 Too Many Requests — rate limit or quota exceeded">
+    A `429` response means you have hit a request limit. The response body distinguishes between two sub-cases:
+
+    **`rate_limit_exceeded`** — you sent too many requests in a short time window (requests per second or per minute). This is a temporary condition.
+
+    - Back off and retry after the number of seconds indicated in the `retry_after_seconds` field of the response body.
+    - Implement exponential backoff with jitter in your API client to avoid hammering the rate limit repeatedly.
+    - If you are running a batch workflow, consider adding a small delay between sequential job submissions.
+
+    **`quota_exceeded`** — you have used all the credits your plan allows for the current period, or you have exceeded a different throughput quota tied to your plan tier.
+
+    - Check your credit balance in **Settings → Billing**.
+    - Purchase a credit pack to immediately restore your purchased balance.
+    - If the quota is not credit-related (e.g., maximum concurrent jobs), wait for in-flight jobs to complete before submitting more.
+
+    In both cases, the `retry_after_seconds` field in the response body tells you the minimum number of seconds to wait before retrying.
+  </Accordion>
+
+  <Accordion title="Job stuck in pending or running">
+    Most Kallima jobs complete within the following typical time ranges:
+
+    | Job type | Typical duration |
+    |----------|-----------------|
+    | Humanization | 10–30 seconds |
+    | Codon optimization | 5–15 seconds |
+    | Stability | 30–90 seconds |
+    | Structure prediction | 1–3 minutes |
+    | Immunogenicity | 1–4 minutes |
+    | Complex (Boltz-2) | 5–15 minutes |
+
+    A job in `pending` status is waiting for a worker to pick it up. During high-traffic periods, jobs may queue for a few minutes before transitioning to `running`. Team plan subscribers receive priority processing and generally see shorter queue times.
+
+    **If a job has been `pending` for more than 10 minutes or `running` for more than 2× the typical duration:**
+
+    1. Refresh the job status by polling `GET /v1/jobs/{job_id}` or reloading the dashboard.
+    2. Check the [Kallima status page](https://kallima.bio) for any active incidents.
+    3. If the job appears genuinely stuck, contact support with the `job_id`. If the job is confirmed stuck, credits will be refunded.
+
+    <Warning>
+      Do not submit duplicate jobs while waiting. If the original job completes after you submit a duplicate, you will be charged credits for both.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="Job failed (status = failed)">
+    When a job transitions to `failed`, credits are automatically refunded to your subscription balance. The job object includes an `error` field with a `detail` string that describes what went wrong.
+
+    **How to read the error:**
+
+    ```json
+    {
+      "status": "failed",
+      "error": {
+        "code": "invalid_sequence",
+        "detail": "Chain 'heavy' contains non-standard amino acid character 'X' at position 47."
+      }
+    }
+    ```
+
+    **Common causes and fixes:**
+
+    - **`invalid_sequence`** — the amino acid sequence contains characters that are not standard single-letter codes (A–Y, excluding B, J, O, U, X, Z). Remove or correct any non-standard characters before resubmitting.
+    - **`unsupported_molecule_type`** — certain pipelines have molecule-type restrictions. For example, structure prediction via ImmuneBuilder supports `heavy`, `light`, and `vhh` chain roles but does not support `scfv` as a single fused chain. Split your scFv into separate VH and VL chains, or use the `paired_vh_vl` job type.
+    - **`sequence_too_short` / `sequence_too_long`** — the sequence length is outside the range the model supports. Check the pipeline's documentation for length requirements.
+    - **`model_error`** — an unexpected error occurred in the underlying compute model. This is rare. Retry the job once; if it fails again with the same error, contact support with the `job_id`.
+
+    If the `error.detail` field does not clearly explain the problem, include the `job_id` when contacting support.
+  </Accordion>
+
+  <Accordion title="pdb_url expired — structure file URL no longer works">
+    Signed URLs for PDB structure files (the `pdb_url` field on structure prediction and complex prediction results) have a **1-hour time-to-live (TTL)**. After the URL expires, requests to it will return a `403` or `404` from the storage provider.
+
+    **This is expected behavior.** The URLs are short-lived for security reasons.
+
+    **How to get a fresh URL:**
+
+    Re-fetch the job or result resource from the Kallima API. Every time you call `GET /v1/jobs/{job_id}` or the relevant result endpoint, the response includes a freshly signed `pdb_url` with a new 1-hour expiry.
+
+    ```python
+    # Re-fetch to get a fresh pdb_url
+    job = client.jobs.get(job_id)
+    pdb_url = job.result.pdb_url  # valid for the next hour
+    ```
+
+    If you need to store or share a PDB file, download it to your own storage within the 1-hour window rather than storing the signed URL.
+  </Accordion>
+
+  <Accordion title="422 Validation Error — bad request body">
+    A `422` response means the request body failed schema validation before any processing occurred. No credits are charged for `422` errors.
+
+    The response body includes a `detail` array where each item identifies the failing field and describes the problem:
+
+    ```json
+    {
+      "detail": [
+        {
+          "loc": ["body", "variant_id"],
+          "msg": "field required",
+          "type": "value_error.missing"
+        }
+      ]
+    }
+    ```
+
+    **Common causes:**
+
+    - A required field is missing from the request body (e.g., `variant_id`, `job_type`).
+    - A field value is the wrong type — for example, passing a string where an integer is expected.
+    - An enum field contains an unrecognized value — for example, an invalid `job_type` string.
+    - A UUID field contains a malformed ID string.
+
+    **How to fix:**
+
+    Read the `loc` path in the error detail to identify the exact field, then compare your request body against the [API reference](/api/overview). Use the `msg` field to understand what constraint the value violated.
+  </Accordion>
+
+  <Accordion title="Webhook signature verification fails">
+    If your webhook handler is rejecting events because signature verification fails, one of the following is most likely the cause.
+
+    **1. Wrong webhook secret**
+
+    The signature is computed using the webhook endpoint's signing secret, which is unique per endpoint. If you have multiple webhook endpoints configured (e.g., one for staging, one for production), make sure each environment uses the secret that corresponds to that specific endpoint — not a secret copied from a different one.
+
+    Retrieve the correct secret from **Settings → Webhooks → [your endpoint] → Signing secret**.
+
+    **2. Outdated timestamp (tolerance exceeded)**
+
+    Kallima includes a timestamp in each webhook payload. Your verification library rejects payloads where the timestamp is more than **300 seconds (5 minutes)** old. This protects against replay attacks.
+
+    If your server clock is out of sync or if the event is being processed significantly after delivery (for example, queued in a message broker for too long), verification will fail. Ensure your server's system clock is synchronized via NTP, and process webhook events promptly after receipt.
+
+    **3. Request body modified in transit**
+
+    The signature covers the raw request body bytes. If any middleware in your stack — a logging proxy, a body-parsing layer, or a load balancer — reads and re-serializes the body before it reaches your handler, the bytes will differ from what was signed and verification will fail.
+
+    Pass the **raw, unparsed request bytes** directly to your verification function. Do not parse the JSON first and then re-serialize it.
+
+    **Example (Python):**
+
+    ```python
+    import hmac, hashlib, time
+
+    def verify_webhook(raw_body: bytes, signature_header: str, secret: str) -> bool:
+        timestamp, received_sig = signature_header.split(",", 1)
+        ts = int(timestamp.split("=")[1])
+        if abs(time.time() - ts) > 300:
+            return False  # replay attack window exceeded
+        expected = hmac.new(
+            secret.encode(),
+            f"{ts}.".encode() + raw_body,
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(expected, received_sig.split("=")[1])
+    ```
+
+    **4. Incorrect content-type handling**
+
+    Make sure your framework does not automatically decode or transform the body before you read it for verification purposes. In FastAPI, use `await request.body()` to get raw bytes. In Express, use `express.raw({ type: 'application/json' })` on the webhook route.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+If none of the above resolves your issue, include your `job_id` (or request ID from the `X-Request-Id` response header) when reaching out so the support team can look up the exact error in the logs.

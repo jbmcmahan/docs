@@ -1,0 +1,308 @@
+---
+title: "Webhook Deliveries: Inspect and Retry Events"
+description: "List, fetch, and retry Kallima webhook delivery attempts. Each record shows the event type, request body, HTTP response, and attempt count."
+---
+
+Every time Kallima attempts to deliver an event to a registered endpoint, it creates a delivery record that captures what was sent, what your server responded with, and how many attempts were made. You can use the delivery log to diagnose failures — for example, to see an unexpected `500` response from your server or a connection timeout — and then retry individual deliveries manually once the underlying issue is resolved.
+
+<Note>
+  Kallima uses an at-most-once delivery model. There is no automatic backoff queue. If a delivery fails, it remains in the log with a non-2xx `response_status` (or `null` if your endpoint was unreachable), and you must trigger a retry manually using `POST /v1/webhook_deliveries/{id}/retry` or the dashboard.
+</Note>
+
+---
+
+## List delivery log
+
+`GET https://api.kallima.bio/v1/webhook_deliveries`
+
+Returns the delivery log for one webhook endpoint, sorted newest-first. Each record shows the event type, the JSON body that was sent, the HTTP status your endpoint returned, and the number of attempts made.
+
+### Query parameters
+
+<ParamField query="webhook_id" type="string" required>
+  UUID of the webhook endpoint whose delivery log you want to retrieve.
+</ParamField>
+
+<ParamField query="limit" type="number" default="50">
+  Number of records to return. Must be between `1` and `200` inclusive.
+</ParamField>
+
+### Response fields
+
+The endpoint returns an array of delivery objects. Each object has the following fields:
+
+<ResponseField name="id" type="string" required>
+  Opaque delivery identifier (UUID).
+</ResponseField>
+
+<ResponseField name="object" type="string" required>
+  Polymorphic discriminator. Always `webhook_delivery`.
+</ResponseField>
+
+<ResponseField name="webhook_id" type="string" required>
+  UUID of the webhook endpoint this delivery targeted.
+</ResponseField>
+
+<ResponseField name="event_id" type="string" required>
+  Stable event identifier. Use this to deduplicate events if your endpoint receives the same delivery more than once (for example, after a manual retry).
+</ResponseField>
+
+<ResponseField name="event_type" type="string" required>
+  The event type string, for example `job.completed` or `webhook.test`.
+</ResponseField>
+
+<ResponseField name="request_body" type="object">
+  The JSON object sent in the delivery attempt. `null` if the body was not recorded.
+</ResponseField>
+
+<ResponseField name="response_status" type="number">
+  The HTTP status code returned by your endpoint. `null` if your endpoint was unreachable (connection refused, DNS failure, timeout, etc.).
+</ResponseField>
+
+<ResponseField name="response_body" type="string">
+  The first 4096 bytes of the response body your endpoint returned, for diagnostic purposes. `null` if your endpoint was unreachable.
+</ResponseField>
+
+<ResponseField name="attempts" type="number" required>
+  Total number of delivery attempts made so far, including manual retries.
+</ResponseField>
+
+<ResponseField name="delivered_at" type="string">
+  ISO-8601 timestamp when a successful delivery was recorded (i.e., your endpoint returned a 2xx status). `null` if no successful delivery has occurred yet.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp when this delivery record was created.
+</ResponseField>
+
+### Example
+
+<CodeGroup>
+
+```bash curl
+curl "https://api.kallima.bio/v1/webhook_deliveries?webhook_id=aaaa0001-bbbb-0002-cccc-000300040005" \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```bash curl (with limit)
+curl "https://api.kallima.bio/v1/webhook_deliveries?webhook_id=aaaa0001-bbbb-0002-cccc-000300040005&limit=10" \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python
+import requests
+
+response = requests.get(
+    "https://api.kallima.bio/v1/webhook_deliveries",
+    headers={"Authorization": "Bearer ab_<token>"},
+    params={
+        "webhook_id": "aaaa0001-bbbb-0002-cccc-000300040005",
+        "limit": 10,
+    },
+)
+deliveries = response.json()
+```
+
+</CodeGroup>
+
+```json 200 response
+[
+  {
+    "id": "ffff0001-eeee-0002-dddd-000300040005",
+    "object": "webhook_delivery",
+    "webhook_id": "aaaa0001-bbbb-0002-cccc-000300040005",
+    "event_id": "evt_01JBAAAA000000000000000000",
+    "event_type": "job.completed",
+    "request_body": {
+      "id": "dddd1111-eeee-2222-ffff-333300040005",
+      "object": "job",
+      "status": "completed"
+    },
+    "response_status": 200,
+    "response_body": "",
+    "attempts": 1,
+    "delivered_at": "2026-04-24T10:00:05+00:00",
+    "created_at": "2026-04-24T10:00:05+00:00"
+  },
+  {
+    "id": "cccc1111-dddd-2222-eeee-000300040006",
+    "object": "webhook_delivery",
+    "webhook_id": "aaaa0001-bbbb-0002-cccc-000300040005",
+    "event_id": "evt_01JBBBBB000000000000000000",
+    "event_type": "job.failed",
+    "request_body": {
+      "id": "aaaa2222-bbbb-3333-cccc-444400050006",
+      "object": "job",
+      "status": "failed"
+    },
+    "response_status": 500,
+    "response_body": "Internal Server Error",
+    "attempts": 1,
+    "delivered_at": null,
+    "created_at": "2026-04-24T09:45:00+00:00"
+  }
+]
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `400` | `bad_request` | `webhook_id` is missing or not a valid UUID. |
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `404` | `not_found` | No webhook with the given `webhook_id` exists in your organization. |
+| `422` | `unprocessable_entity` | `limit` is outside the `[1, 200]` range. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. Back off and retry. |
+
+---
+
+## Fetch a delivery record
+
+`GET https://api.kallima.bio/v1/webhook_deliveries/{id}`
+
+Fetches a single webhook delivery record by its ID.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The delivery ID (UUID) to fetch.
+</ParamField>
+
+### Example
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/webhook_deliveries/ffff0001-eeee-0002-dddd-000300040005 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python
+import requests
+
+response = requests.get(
+    "https://api.kallima.bio/v1/webhook_deliveries/ffff0001-eeee-0002-dddd-000300040005",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+delivery = response.json()
+```
+
+</CodeGroup>
+
+```json 200 response
+{
+  "id": "ffff0001-eeee-0002-dddd-000300040005",
+  "object": "webhook_delivery",
+  "webhook_id": "aaaa0001-bbbb-0002-cccc-000300040005",
+  "event_id": "evt_01JBAAAA000000000000000000",
+  "event_type": "job.completed",
+  "request_body": {
+    "id": "dddd1111-eeee-2222-ffff-333300040005",
+    "object": "job",
+    "status": "completed"
+  },
+  "response_status": 200,
+  "response_body": "",
+  "attempts": 1,
+  "delivered_at": "2026-04-24T10:00:05+00:00",
+  "created_at": "2026-04-24T10:00:05+00:00"
+}
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `404` | `not_found` | No delivery record with that ID exists in your organization. |
+| `422` | `unprocessable_entity` | The ID is not a valid UUID. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |
+
+---
+
+## Retry a delivery
+
+`POST https://api.kallima.bio/v1/webhook_deliveries/{id}/retry`
+
+Re-fires a single delivery attempt immediately. Use this after you have fixed a transient issue with your endpoint — for example, after restarting a crashed server or correcting a misconfigured route.
+
+<Warning>
+  Retry is a **manual one-shot** operation. There is no automatic backoff queue. Each call to this endpoint makes exactly one new attempt, increments `attempts` by one, and returns the updated delivery record reflecting the new `response_status` and `response_body`. If the retry also fails, call this endpoint again.
+</Warning>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The delivery ID (UUID) to retry.
+</ParamField>
+
+### Example
+
+<CodeGroup>
+
+```bash curl
+curl -X POST \
+  https://api.kallima.bio/v1/webhook_deliveries/cccc1111-dddd-2222-eeee-000300040006/retry \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python
+import requests
+
+response = requests.post(
+    "https://api.kallima.bio/v1/webhook_deliveries/cccc1111-dddd-2222-eeee-000300040006/retry",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+delivery = response.json()
+print(delivery["response_status"])  # status from the new attempt
+print(delivery["attempts"])         # incremented by 1
+```
+
+</CodeGroup>
+
+```json 200 response (successful retry)
+{
+  "id": "cccc1111-dddd-2222-eeee-000300040006",
+  "object": "webhook_delivery",
+  "webhook_id": "aaaa0001-bbbb-0002-cccc-000300040005",
+  "event_id": "evt_01JBBBBB000000000000000000",
+  "event_type": "job.failed",
+  "request_body": {
+    "id": "aaaa2222-bbbb-3333-cccc-444400050006",
+    "object": "job",
+    "status": "failed"
+  },
+  "response_status": 200,
+  "response_body": "",
+  "attempts": 2,
+  "delivered_at": "2026-04-24T11:05:00+00:00",
+  "created_at": "2026-04-24T09:45:00+00:00"
+}
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `402` | `payment_required` | Monthly write quota exceeded. |
+| `404` | `not_found` | No delivery record with that ID exists in your organization. |
+| `422` | `unprocessable_entity` | The ID is not a valid UUID. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |
+
+---
+
+## Diagnosing failures
+
+Use the `response_status` and `response_body` fields on a delivery record to understand why a delivery did not succeed.
+
+| `response_status` | What it means |
+|---|---|
+| `null` | Your endpoint was unreachable — DNS failure, connection refused, or TLS error. |
+| `400`–`499` | Your endpoint rejected the request. Check your signature verification logic and request body parsing. |
+| `500`–`599` | Your endpoint returned a server error. Check your server logs. |
+| `200`–`299` | Delivery succeeded. `delivered_at` will be set. |
+
+<Tip>
+  Deduplicate incoming events by `event_id` in your handler. If you retry a delivery, your endpoint will receive the same `event_id` again. Storing processed event IDs in a short-lived cache or database table prevents double-processing.
+</Tip>

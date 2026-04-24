@@ -1,0 +1,98 @@
+---
+title: "Kallima: Antibody Engineering Made Self-Serve"
+description: "Kallima replaces CRO antibody engineering with self-serve pipelines. Run humanization, structure, stability, immunogenicity, and ADC design jobs in minutes."
+---
+
+Kallima turns antibody engineering into a self-serve workflow. What used to require a six-figure CRO engagement and weeks of back-and-forth now runs in minutes: paste your VH/VL sequences, submit a job, and get publication-quality results without leaving your browser. Every analysis type the platform offers is built on peer-reviewed open-source tools — OASis, BioPhi, Sapiens, ANARCI, ImmuneBuilder, and Boltz-2 — so your results are grounded in the same methods the scientific community trusts.
+
+## How the pipeline works
+
+Every piece of work in Kallima lives in a hierarchy that mirrors how drug programs actually progress.
+
+```
+source antibodies → therapeutic candidates → variants → jobs → results
+```
+
+- **Source antibody** — the parental sequence you start from (VH + VL for a mAb, single VHH for a nanobody). Source antibodies are metadata; registering one does not cost credits.
+- **Therapeutic candidate** — a named drug program that groups one or more variant lineages. Creating a candidate automatically creates its baseline variant (`v1`) so you can submit pipeline jobs immediately.
+- **Variant** — a specific sequence state of a candidate. Humanized outputs, backmutation combinations, or any engineered form of the antibody become new variants layered on the baseline.
+- **Jobs** — a pipeline run against a variant. Jobs are asynchronous: you submit, poll for status, then read typed results when the job completes.
+- **Results** — the structured output of a completed job. Humanization results carry per-strategy sequences, OASis scores, mutation counts, and liability flags. Other job types carry their own typed result schemas.
+
+## Analysis types
+
+<CardGroup cols={2}>
+  <Card title="Humanization" icon="dna">
+    CDR grafting with vernier backmutations and Sapiens deep-learning humanization, run side by side. Per-residue OASis humanness scores and developability liability detection included in every run.
+  </Card>
+  <Card title="Structure prediction" icon="cube">
+    ImmuneBuilder structure prediction for antibody variable domains. Produces 3D coordinates you can view in the dashboard or download as PDB files.
+  </Card>
+  <Card title="Stability analysis" icon="chart-line">
+    Developability surface analysis for the predicted structure. Flags aggregation-prone patches, surface hydrophobicity, and charge distribution.
+  </Card>
+  <Card title="Immunogenicity" icon="shield">
+    MHC-I and MHC-II T-cell epitope mapping plus B-cell epitope prediction. Understand the immunogenic risk profile of your candidate before you go into the clinic.
+  </Card>
+  <Card title="Complex prediction" icon="layers">
+    Boltz-2 antibody–antigen co-folding. Submit your antibody variant and an antigen sequence to predict the bound complex structure at scale.
+  </Card>
+  <Card title="ADC design" icon="flask-conical">
+    Antibody–drug conjugate design tooling. Plan conjugation site selection and payload attachment geometry for ADC programs.
+  </Card>
+</CardGroup>
+
+## Credits and plans
+
+Kallima uses a single credit currency. Every plan includes a monthly credit grant that refreshes each billing period. Unused subscription credits roll over one month, capped at 2×. If you run out mid-month, you can top up with a credit pack that never expires.
+
+Credits are debited only when a job succeeds. If a job fails, the credits are refunded automatically.
+
+| Action | Credits |
+|---|---|
+| Humanization | 1 |
+| Codon optimization | 2 |
+| Immunogenicity | 2 |
+| Stability | 3 |
+| Structure prediction | 5 |
+| Complex (Boltz-2) | 25 |
+
+### Plans
+
+| Plan | Price | Monthly credits | Includes |
+|---|---|---|---|
+| Free | $0/mo | 30 | Humanization pipeline, no credit card required |
+| Starter | $200/mo | 600 | Humanization + humanness + liabilities, CSV/FASTA/PDF exports, batch CSV upload |
+| Structure | $300/mo | 2,000 | Everything in Starter + ImmuneBuilder structure prediction + stability analysis |
+| Complete | $450/mo | 5,000 | Everything in Structure + MHC-I/II + B-cell epitope maps + Boltz-2 complex |
+| Team | $800/mo | 12,000 | Everything in Complete + higher credit grant + priority processing + API access |
+
+<Note>
+  API token creation and programmatic API access require the **Team plan**. The dashboard and all manual workflows are available on all plans including Free.
+</Note>
+
+Credit packs let you top up your balance independently of your plan tier:
+
+| Pack | Price |
+|---|---|
+| 500 credits | $75 |
+| 2,500 credits | $300 |
+| 10,000 credits | $1,000 |
+| 50,000 credits | $4,000 |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Sign up, register your first antibody, and submit a humanization job in under five minutes.
+  </Card>
+  <Card title="Authentication" icon="key" href="/authentication">
+    Generate an API token and learn how to authenticate every request.
+  </Card>
+  <Card title="API reference" icon="code" href="/api/overview">
+    Full reference for every endpoint in the Kallima REST API.
+  </Card>
+  <Card title="Python SDK" icon="python" href="/sdk/overview">
+    Install the `kallima` Python package and explore the typed client.
+  </Card>
+</CardGroup>

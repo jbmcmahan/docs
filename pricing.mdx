@@ -1,0 +1,99 @@
+---
+title: "Kallima Subscription Plans, Credits & Pricing"
+description: "Compare Kallima's Starter, Structure, Complete, and Team plans. Understand credit costs per job type and how to top up with one-time credit packs."
+---
+
+Kallima runs on a single credit currency. Every subscription plan includes a monthly credit grant that refreshes each calendar month. You spend those credits on any pipeline job your plan unlocks. When your monthly grant runs low, you can buy a credit pack that stacks on top of your balance and never expires.
+
+## Plans
+
+There is also a **Free** tier at $0/month that grants 30 credits per month — enough to run a few humanizations end-to-end with no credit card required.
+
+| Plan | Price | Credits/mo | Best for |
+|------|-------|-----------|----------|
+| Starter | $200/mo | 600 | Humanization campaigns for a single asset |
+| Structure | $300/mo | 2,000 | Add 3D structure and developability surfaces |
+| Complete | $450/mo | 5,000 | Full pipeline including immunogenicity and complex |
+| Team | $800/mo | 12,000 | More seats, more throughput, full stack |
+
+<CardGroup cols={2}>
+  <Card title="Starter — $200/mo" icon="seedling">
+    **600 credits/month**
+
+    - Humanization + humanness scoring + liability detection
+    - CSV, FASTA, and PDF exports
+    - Batch CSV upload
+  </Card>
+  <Card title="Structure — $300/mo" icon="cube">
+    **2,000 credits/month**
+
+    - Everything in Starter
+    - ImmuneBuilder structure prediction
+    - Stability and developability analysis
+  </Card>
+  <Card title="Complete — $450/mo" icon="flask">
+    **5,000 credits/month**
+
+    - Everything in Structure
+    - MHC-I/II and B-cell epitope maps
+    - Boltz-2 antibody–antigen complex prediction
+  </Card>
+  <Card title="Team — $800/mo" icon="users">
+    **12,000 credits/month**
+
+    - Everything in Complete
+    - Higher monthly credit grant
+    - Priority processing
+  </Card>
+</CardGroup>
+
+<Note>
+  API token creation requires the **Team** plan. Lower-tier plans can access all pipeline features through the dashboard. To use the REST API or Python SDK programmatically, upgrade to Team in **Settings → Billing**.
+</Note>
+
+## Credit costs per job type
+
+Credits are charged when a job completes successfully. If a job fails for any reason, the credits are automatically refunded to your balance.
+
+| Job type | Credits charged |
+|----------|----------------|
+| Humanization | 1 credit |
+| Codon optimization | 2 credits |
+| Immunogenicity | 2 credits |
+| Stability | 3 credits |
+| Structure prediction | 5 credits |
+| Complex (Boltz-2) | 25 credits |
+
+<Tip>
+  Humanization is the cheapest job at 1 credit each. Run humanization first to identify the best candidates before committing credits to structure prediction or complex jobs.
+</Tip>
+
+## Credit packs
+
+Credit packs are one-time purchases you can add to your account at any time. They stack on top of your monthly subscription balance and never expire — unused pack credits carry forward indefinitely.
+
+| Pack | Price | Cost per credit |
+|------|-------|----------------|
+| 500 credits | $75 | $0.15/credit |
+| 2,500 credits | $300 | $0.12/credit |
+| 10,000 credits | $1,000 | $0.10/credit |
+| 50,000 credits | $4,000 | $0.08/credit |
+
+Larger packs offer a lower per-credit rate. Purchase packs from the billing portal — see the link below.
+
+## Subscription balance vs. purchased balance
+
+Your account holds two separate credit buckets:
+
+- **Subscription balance** — credits from your monthly plan grant. These roll over for one month (capped at 2× your monthly grant), then expire. For example, if you are on the Structure plan and do not use any credits in January, you carry over 2,000 credits into February. In March, unused credits from January expire and only the February-earned credits roll forward.
+- **Purchased balance** — credits from credit packs. These never expire and are drawn down after your subscription balance is exhausted.
+
+When you submit a job, Kallima debits your subscription balance first. Once that reaches zero, it draws from your purchased balance.
+
+## Manage billing
+
+Visit the Kallima billing portal to upgrade your plan, purchase credit packs, view invoices, and update your payment method.
+
+<Card title="Open billing portal" icon="credit-card" href="https://kallima.bio/settings">
+  Manage your subscription and credit packs at kallima.bio/settings.
+</Card>

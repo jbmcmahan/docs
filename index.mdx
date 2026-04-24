@@ -1,0 +1,65 @@
+---
+title: "Kallima: Antibody Humanization & Engineering Platform"
+description: "Kallima is a self-serve antibody engineering platform. Run humanization, structure prediction, stability, immunogenicity, and ADC design via browser or API."
+---
+
+Kallima is an antibody engineering platform that turns multi-week CRO engagements into automated, reproducible pipelines. Paste your VH/VL sequences, submit a job, and get humanization candidates with OASis humanness scores, liability flags, 3D structures, and developability metrics — all through a web dashboard or REST API.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get your first humanization result in under 5 minutes.
+  </Card>
+  <Card title="Authentication" icon="key" href="/authentication">
+    Create an API token and authenticate your requests.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Explore the full REST API surface for programmatic access.
+  </Card>
+  <Card title="Python SDK" icon="python" href="/sdk/overview">
+    Install the Kallima Python SDK and start automating workflows.
+  </Card>
+</CardGroup>
+
+## What you can do with Kallima
+
+<CardGroup cols={2}>
+  <Card title="Humanization" icon="flask" href="/guides/humanization">
+    CDR grafting, resurfacing, SDR grafting, and ML-based Sapiens humanization — benchmarked with OASis scores.
+  </Card>
+  <Card title="Structure Prediction" icon="cube" href="/guides/structure-prediction">
+    ImmuneBuilder 3D structure prediction with per-residue pLDDT confidence and PDB download.
+  </Card>
+  <Card title="Stability Analysis" icon="chart-line" href="/guides/stability-analysis">
+    Thermostability, solubility, aggregation propensity, and developability scoring with suggested mutations.
+  </Card>
+  <Card title="Immunogenicity" icon="shield" href="/guides/immunogenicity">
+    MHC-I/II and B-cell epitope prediction with composite risk scores and de-immunization suggestions.
+  </Card>
+  <Card title="Complex Prediction" icon="atom" href="/guides/structure-prediction">
+    Boltz-2 antibody–antigen docking with interface pTM scores and structure download.
+  </Card>
+  <Card title="ADC Design" icon="syringe" href="/guides/adc-design">
+    Linker and payload catalog browsing, conjugation method selection, and rule-based developability analysis.
+  </Card>
+</CardGroup>
+
+## How Kallima works
+
+<Steps>
+  <Step title="Create a project and register your antibody">
+    Add a project in the dashboard or via API, then register your source antibody's VH and VL sequences.
+  </Step>
+  <Step title="Create a therapeutic candidate">
+    Group your sequences under a candidate. Kallima automatically creates a baseline variant you can run pipelines against.
+  </Step>
+  <Step title="Submit pipeline jobs">
+    Submit humanization, structure prediction, stability, immunogenicity, or complex-prediction jobs against your variant — individually or in batch.
+  </Step>
+  <Step title="Review results">
+    View per-strategy humanization candidates with OASis scores and mutation maps, download PDB files, and export data as CSV, FASTA, or PDF.
+  </Step>
+</Steps>
+
+<Note>
+  Kallima is in early access. All pipeline jobs consume credits from your organization's balance. See [Pricing & Credits](/pricing) for plan details.
+</Note>

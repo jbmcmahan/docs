@@ -1,0 +1,248 @@
+---
+title: "Jobs: submitting and managing pipeline runs"
+description: "Understand the Kallima job lifecycle, async submission, polling, synchronous execution, idempotency, batch submission, cancellation, and error handling."
+---
+
+Every computational task in Kallima — humanization, structure prediction, stability analysis, immunogenicity mapping, complex prediction — is modeled as a job. You submit a job against a variant, and Kallima runs it asynchronously on GPU compute. This page explains the full lifecycle from submission to results, and covers every control mechanism available: synchronous execution, idempotency keys, batch submission, and cancellation.
+
+## Job lifecycle
+
+A job moves through the following states:
+
+```
+pending → running → completed
+                  → failed
+                  → canceled  (only from pending)
+```
+
+| Status | Meaning |
+|---|---|
+| `pending` | Job is queued, not yet executing. Credits have been debited. |
+| `running` | Job is actively executing on the compute backend. |
+| `completed` | Pipeline finished successfully. `results` is populated. |
+| `failed` | Pipeline encountered an error. `error` is populated, credits are refunded. |
+| `canceled` | Job was canceled before execution started. Credits are refunded. |
+
+`canceled` is only reachable from `pending`. You cannot cancel a job that has already started running.
+
+---
+
+## Async submission and polling
+
+Job endpoints return `202 Accepted` immediately with `status: "pending"`. You then poll the single-resource GET endpoint until the job reaches a terminal state.
+
+<CodeGroup>
+
+```bash Submit a humanization
+curl -X POST https://api.kallima.bio/v1/humanizations \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+```python Submit a humanization
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/humanizations",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={"variant_id": "11112222-3333-4444-5555-666677778888"},
+)
+job = resp.json()
+print(job["id"], job["status"])  # e.g. "dddd1111-...", "pending"
+```
+
+</CodeGroup>
+
+**Example response — job pending:**
+
+```json
+{
+  "id": "dddd1111-eeee-2222-ffff-333344445555",
+  "object": "humanization",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 1,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": null
+}
+```
+
+Poll `GET /v1/humanizations/{id}` at a reasonable interval (e.g. every 2–5 seconds) until `status` is no longer `pending` or `running`.
+
+**Example response — job completed:**
+
+```json
+{
+  "id": "dddd1111-eeee-2222-ffff-333344445555",
+  "object": "humanization",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:15:28+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 1,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": [
+    {
+      "strategy": "cdr_grafting",
+      "humanized_vh": "EVQLVESGGGLVQPGGSLRLSCAAS...",
+      "humanized_vl": "DIQMTQSPSSLSASVGDRVTITCRASQ...",
+      "oasis_score": {"mean": 0.91, "median": 0.93},
+      "mutations": {"vh": 12, "vl": 8},
+      "liabilities": {"glycosylation": [], "oxidation": ["H100"]}
+    }
+  ]
+}
+```
+
+---
+
+## Synchronous execution with `Prefer: wait`
+
+For humanization jobs, you can request a synchronous response by sending the `Prefer: wait=<seconds>` header (RFC 7240). The server runs the pipeline inline and returns `200 OK` with `status: "completed"` (or `status: "failed"`) instead of the usual `202 Accepted`.
+
+The maximum wait value is **120 seconds**. If the pipeline finishes within that window, you receive the full result in a single request. If it takes longer, the server returns the standard `202` async response and you fall back to polling.
+
+When the preference is honored, the response includes a `Preference-Applied: wait=<N>` header.
+
+<Note>
+`Prefer: wait` is supported on `POST /v1/humanizations` only. It is **not** supported on the batch endpoint or other job types.
+</Note>
+
+```bash
+curl -X POST https://api.kallima.bio/v1/humanizations \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -H "Prefer: wait=30" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+---
+
+## Idempotency
+
+To prevent duplicate jobs — for example if a network timeout causes your client to retry a submission — include an `Idempotency-Key` header with a unique value per intended submission (a UUID is a good choice).
+
+If you replay the same `Idempotency-Key`, the server returns the cached `202` response without enqueuing a second job or debiting credits again. If you send a different request body with the same key, the server returns `409 idempotency_mismatch`.
+
+```bash
+curl -X POST https://api.kallima.bio/v1/humanizations \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 7f4e9c2a-1b3d-4f8e-9a2c-5d6e7f8a9b0c" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+<Tip>
+Generate a new `Idempotency-Key` for each distinct submission. Reuse the same key only when retrying a request that may not have reached the server.
+</Tip>
+
+---
+
+## Batch submission
+
+You can submit up to **50 humanization jobs** in a single request using `POST /v1/humanizations/batch`. Each item in the `items` array is a standard submit body. The endpoint returns `202 Accepted` with an `items` array containing one envelope per job.
+
+```bash
+curl -X POST https://api.kallima.bio/v1/humanizations/batch \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "items": [
+      {"variant_id": "11112222-3333-4444-5555-666677778888"},
+      {"variant_id": "aaaabbbb-cccc-dddd-eeee-ffff00001111"}
+    ]
+  }'
+```
+
+The server performs a **pre-flight credit check** before submitting any jobs. If your balance does not cover `len(items) × credit_cost`, the entire batch is rejected with `402 insufficient_credits`. If credits are consumed between the check and the submission loop (a narrow race), individual jobs may still fail with `402` after some have already been queued.
+
+<Warning>
+`Prefer: wait` is not supported on the batch endpoint. Poll each job individually via `GET /v1/humanizations/{id}`.
+</Warning>
+
+---
+
+## Canceling a job
+
+Send `POST /v1/{resource}/{id}/cancel` to cancel a pending job. Only jobs with `status: "pending"` are cancelable. Attempting to cancel a `running`, `completed`, `failed`, or already-`canceled` job returns `409 conflict`.
+
+When a cancellation succeeds, the job moves to `status: "canceled"` and **all debited credits are refunded** to your organization's subscription balance.
+
+```bash
+curl -X POST https://api.kallima.bio/v1/humanizations/dddd1111-eeee-2222-ffff-333344445555/cancel \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+The response is the updated job envelope with `status: "canceled"` and `canceled_at` populated.
+
+---
+
+## Error handling
+
+When a job fails, `status` is `"failed"` and the `error` field is populated with a problem-details object. The shape mirrors a top-level HTTP error response so your SDK can use a single type for both transport-level errors and job-level failures.
+
+```json
+{
+  "id": "dddd1111-eeee-2222-ffff-333344445555",
+  "object": "humanization",
+  "status": "failed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": null,
+  "failed_at": "2026-04-22T14:15:10+00:00",
+  "canceled_at": null,
+  "credit_cost": 1,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": null,
+  "error": {
+    "type": "https://docs.kallima.bio/errors/job_failed",
+    "title": "Job failed",
+    "status": 500,
+    "detail": "SequenceValidationError: VH must start with Q or E",
+    "code": "job_failed"
+  }
+}
+```
+
+| Field | Description |
+|---|---|
+| `type` | Stable URI identifying the error class. |
+| `title` | Short human-readable summary. |
+| `status` | HTTP-like numeric status code. |
+| `detail` | Human-readable failure reason from the executor. |
+| `code` | Machine-readable code. Switch on this in your SDK. |
+
+<Note>
+Credits are automatically refunded when `status = "failed"`. You do not need to request a refund manually.
+</Note>
+
+---
+
+## HTTP error responses
+
+Jobs that cannot be submitted return standard HTTP errors before a job is ever created:
+
+| Status | Code | Meaning |
+|---|---|---|
+| `400` | `bad_request` | Malformed body or missing required field. |
+| `401` | `unauthorized` | Invalid or missing API token. |
+| `402` | `insufficient_credits` | Organization balance too low for this job. |
+| `402` | `plan_upgrade_required` | Job type requires a higher plan tier. |
+| `404` | `not_found` | The referenced variant does not exist or belongs to another org. |
+| `409` | `idempotency_mismatch` | Same `Idempotency-Key`, different request body. |
+| `429` | `rate_limited` | Request rate or quota exceeded. |

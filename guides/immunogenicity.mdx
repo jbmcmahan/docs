@@ -1,0 +1,240 @@
+---
+title: "Assessing immunogenicity risk for your antibody variant"
+description: "Submit an immunogenicity analysis to predict MHC-I, MHC-II, and B-cell epitopes, get a composite risk score, and receive de-immunization suggestions."
+---
+
+Immunogenicity analysis predicts the immune response your antibody sequence is likely to trigger in patients. Kallima identifies peptide epitopes recognized by MHC class I and class II receptors, flags linear B-cell epitopes, and computes a composite risk score — then suggests specific mutations that lower predicted immunogenicity without sacrificing the rest of the sequence. This analysis is sequence-based and runs on the variable-region amino-acid sequence of your variant.
+
+## Prerequisites
+
+- An API token with `ab_` prefix. See [Authentication](/authentication).
+- A `variant_id`. Variants are created when you register a therapeutic candidate.
+- Your organization must be on the **Complete plan**. Lower plans receive `402 plan_upgrade_required`.
+
+<Note>
+Immunogenicity analysis costs **2 credits** per submission.
+</Note>
+
+## Submit an immunogenicity analysis job
+
+POST to `/v1/immunogenicity-analyses` with your `variant_id`.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/immunogenicity-analyses \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/immunogenicity-analyses",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={"variant_id": "11112222-3333-4444-5555-666677778888"},
+)
+job = resp.json()
+print(job["id"], job["status"])  # "cccc3333-..." "pending"
+```
+
+</CodeGroup>
+
+**Response (202 Accepted)**
+
+```json
+{
+  "id": "cccc3333-dddd-4444-eeee-555566667777",
+  "object": "immunogenicity_analysis",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 2,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": null
+}
+```
+
+## Poll for results
+
+Poll `GET /v1/immunogenicity-analyses/{id}` until `status` is `completed` or `failed`. Jobs typically complete in 30–90 seconds.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/immunogenicity-analyses/cccc3333-dddd-4444-eeee-555566667777 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import time
+import httpx
+
+job_id = "cccc3333-dddd-4444-eeee-555566667777"
+headers = {"Authorization": "Bearer ab_<token>"}
+
+while True:
+    resp = httpx.get(
+        f"https://api.kallima.bio/v1/immunogenicity-analyses/{job_id}",
+        headers=headers,
+    )
+    job = resp.json()
+    if job["status"] in ("completed", "failed", "canceled"):
+        break
+    time.sleep(10)
+
+if job["status"] == "completed":
+    r = job["results"]
+    print(f"Risk score: {r['risk_score']}")
+    print(f"MHC-II epitopes: {len(r['mhc2_epitopes'])}")
+```
+
+</CodeGroup>
+
+**Response (completed)**
+
+```json
+{
+  "id": "cccc3333-dddd-4444-eeee-555566667777",
+  "object": "immunogenicity_analysis",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:17:05+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 2,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": {
+    "risk_score": 0.22,
+    "mhc1_risk": 0.15,
+    "mhc2_risk": 0.28,
+    "bcell_risk": 0.11,
+    "mhc1_epitopes": [
+      {
+        "peptide": "EVQLVESGGG",
+        "start": 1,
+        "end": 10,
+        "allele": "HLA-A*02:01",
+        "ic50_nm": 48.2
+      }
+    ],
+    "mhc2_epitopes": [
+      {
+        "peptide": "LSCAASGFTFS",
+        "start": 24,
+        "end": 34,
+        "allele": "DRB1*04:01",
+        "percentile_rank": 3.1
+      }
+    ],
+    "bcell_epitopes": [],
+    "deimmunization_suggestions": [
+      {
+        "position": "VH-52",
+        "from": "T",
+        "to": "S",
+        "risk_reduction": 0.09,
+        "epitopes_affected": ["mhc2"]
+      }
+    ],
+    "model_versions": { "mhcflurry": "2.1.4" }
+  }
+}
+```
+
+## Understand the result fields
+
+### `risk_score`
+
+The composite immunogenicity risk score, ranging from 0 to 1. Higher values indicate greater predicted immunogenic potential. A rough interpretation:
+
+| Range | Interpretation |
+|---|---|
+| 0.00–0.20 | Low risk — consistent with a well-humanized, germline-proximal sequence. |
+| 0.21–0.40 | Moderate risk — review flagged epitopes; consider de-immunization mutations. |
+| 0.41–0.70 | Elevated risk — significant epitope burden; de-immunization or re-humanization recommended. |
+| > 0.70 | High risk — sequence is predicted to be strongly immunogenic. |
+
+### `mhc1_risk`, `mhc2_risk`, `bcell_risk`
+
+Sub-scores (0–1) that decompose the composite `risk_score` by compartment:
+
+- **`mhc1_risk`** — CD8⁺ T-cell epitope burden based on MHC class I binding prediction. Drives cytotoxic T-cell responses.
+- **`mhc2_risk`** — CD4⁺ T-cell epitope burden based on MHC class II binding prediction. The strongest driver of anti-drug antibody formation.
+- **`bcell_risk`** — Linear B-cell epitope burden. B-cell responses can occur in a T-cell-independent manner; even low `mhc2_risk` variants may carry B-cell risk.
+
+Use these sub-scores to triage which type of immune mechanism to focus on during de-immunization.
+
+### `mhc1_epitopes`
+
+An array of predicted MHC class I binding peptides. Each entry includes:
+
+- `peptide` — the 8–11-mer amino-acid sequence.
+- `start` / `end` — position in the full chain sequence (1-indexed).
+- `allele` — the HLA allele this prediction targets (e.g., `HLA-A*02:01`).
+- `ic50_nm` — predicted IC₅₀ in nanomolars; values below 500 nM are considered strong binders.
+
+### `mhc2_epitopes`
+
+Predicted MHC class II binding peptides (15-mers). Each entry includes:
+
+- `peptide` — the 15-mer sequence.
+- `start` / `end` — position in the chain.
+- `allele` — the HLA-DR allele (e.g., `DRB1*04:01`).
+- `percentile_rank` — percentile rank relative to random peptides; values below 10 are strong binders. Lower is worse.
+
+MHC class II epitopes are the most important driver of anti-drug antibody formation; prioritize these when reviewing de-immunization suggestions.
+
+### `bcell_epitopes`
+
+Predicted linear B-cell epitopes. Each entry contains the `peptide`, `start`, `end`, and a `score` field from the underlying linear B-cell predictor.
+
+### `deimmunization_suggestions`
+
+A list of specific single-point mutations that the model predicts will reduce immunogenicity risk. Each entry contains:
+
+- `position` — chain and residue position (e.g., `VH-52`).
+- `from` / `to` — the original and suggested amino acids.
+- `risk_reduction` — predicted reduction in `risk_score` if the mutation is applied.
+- `epitopes_affected` — which epitope classes the mutation disrupts (`mhc1`, `mhc2`, `bcell`).
+
+Sort by `risk_reduction` to identify the highest-impact mutations. Always assess the effect of suggested mutations on binding affinity before advancing them — use a binding assay or run the humanized variant through stability analysis.
+
+### `model_versions`
+
+Records the version of each predictor (e.g., `{"mhcflurry": "2.1.4"}`). Include these in publications and regulatory filings to ensure reproducibility.
+
+## scFv constructs
+
+For scFv variants, the immunogenicity analysis scores the concatenated VH+linker+VL sequence as a single chain. Epitopes spanning the linker region are flagged the same way as framework epitopes.
+
+## Cancel a pending job
+
+<CodeGroup>
+
+```bash curl
+curl -X POST \
+  https://api.kallima.bio/v1/immunogenicity-analyses/cccc3333-dddd-4444-eeee-555566667777/cancel \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import httpx
+
+httpx.post(
+    "https://api.kallima.bio/v1/immunogenicity-analyses/cccc3333-dddd-4444-eeee-555566667777/cancel",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+```
+
+</CodeGroup>
+
+Cancellation is only available while `status=pending`. Credits are fully refunded when a pending job is canceled.

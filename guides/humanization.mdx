@@ -1,0 +1,277 @@
+---
+title: "Humanizing an antibody sequence with the Kallima API"
+description: "Submit humanization jobs, poll for results, interpret per-strategy outputs and OASis scores, run batch submissions, and cancel pending jobs via the API."
+---
+
+Humanization converts an animal-derived or synthetic antibody into a sequence that more closely resembles a human germline, reducing the risk of immunogenicity in patients. Kallima runs four complementary strategies—CDR grafting, resurfacing, SDR grafting, and germline conversion—in parallel on every submission, so you can compare candidates and pick the best fit for your program.
+
+## Prerequisites
+
+Before you submit a humanization job you need:
+
+- An API token. Generate one at **Settings → API tokens** in the dashboard, or see [Authentication](/authentication). Tokens have the prefix `ab_`.
+- A `variant_id`. Variants are created when you register a therapeutic candidate. Retrieve the ID from the dashboard or via `GET /v1/variants`.
+
+## Submit a humanization job
+
+POST to `/v1/humanizations` with the `variant_id` in the request body. The endpoint returns `202 Accepted` immediately — the pipeline runs asynchronously.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/humanizations \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+```python Python SDK
+from kallima import KallimaClient
+
+with KallimaClient("ab_<token>") as client:
+    job = client.humanizations.submit(
+        variant_id="11112222-3333-4444-5555-666677778888"
+    )
+    print(job.id, job.status)   # e.g. "dddd1111-..." "pending"
+```
+
+</CodeGroup>
+
+**Response (202 Accepted)**
+
+```json
+{
+  "id": "dddd1111-eeee-2222-ffff-333344445555",
+  "object": "humanization",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 1,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": null
+}
+```
+
+<Note>
+Humanization costs **1 credit** per submission. If your organization's balance is insufficient the API returns `402 insufficient_credits` with a `credit_cost` and `credit_balance` field so you know exactly how much you need.
+</Note>
+
+## Poll for results
+
+Poll `GET /v1/humanizations/{id}` until `status` is `completed` or `failed`. A typical run finishes in 15–60 seconds.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/humanizations/dddd1111-eeee-2222-ffff-333344445555 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+# .wait() polls internally until the job reaches a terminal state
+job = job.wait(timeout=300.0, poll_interval=5.0)
+
+if job.status == "completed":
+    for strategy in job.results:
+        print(strategy["strategy"], strategy["oasis_score"])
+else:
+    print("Job failed:", job.error)
+```
+
+</CodeGroup>
+
+**Response (completed)**
+
+```json
+{
+  "id": "dddd1111-eeee-2222-ffff-333344445555",
+  "object": "humanization",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:15:28+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 1,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": [
+    {
+      "strategy": "cdr_grafting",
+      "humanized_vh": "EVQLVESGGGLVQPGGSLRLSCAAS...",
+      "humanized_vl": "DIQMTQSPSSLSASVGDRVTITCRASQ...",
+      "oasis_score": { "mean": 0.91, "median": 0.93 },
+      "mutations": { "vh": 12, "vl": 8 },
+      "liabilities": { "glycosylation": [], "oxidation": ["H100"] },
+      "numbering": { "vh": { "1": "E", "2": "V" } }
+    }
+  ]
+}
+```
+
+## Interpret results
+
+Each item in `results` represents one humanization strategy. All four strategies are always run; you receive up to four entries.
+
+### Strategies
+
+| Strategy | What it does |
+|---|---|
+| `cdr_grafting` | Grafts the original CDR loops onto a human germline framework, minimizing framework mutations while preserving binding loops. |
+| `resurfacing` | Replaces only the solvent-exposed framework residues with their human equivalents, keeping buried contacts intact. |
+| `sdr_grafting` | A refined version of CDR grafting that transplants only the specificity-determining residues — often the fewest mutations of any strategy. |
+| `germline` | Converts the sequence toward the nearest human germline gene, maximizing human identity at the expense of potential binding loss. |
+
+### `oasis_score`
+
+OASis (Observed Antibody Space immunogenicity score) measures how human-like the sequence is relative to a database of ~1 billion human antibody sequences. Values range from 0 to 1; higher is more human. The `mean` and `median` fields summarize the score across all residues in both chains.
+
+A score above **0.80** is generally considered well-humanized. Use the per-strategy breakdown to compare candidates before advancing to in vitro testing.
+
+### `mutations`
+
+`vh` and `vl` are the number of amino-acid mutations introduced relative to the parent variant. Fewer mutations mean lower immunogenic risk but may affect binding affinity — always cross-reference with your affinity data.
+
+### `liabilities`
+
+The `liabilities` object flags chemical liability motifs found in the humanized sequence:
+
+- **`glycosylation`** — predicted N-glycosylation sites (NxS/T sequons), which can affect potency and pharmacokinetics.
+- **`oxidation`** — methionine or tryptophan residues prone to oxidative degradation.
+- **`deamidation`** — asparagine or glutamine residues susceptible to deamidation under formulation stress.
+- **`aggregation`** — hydrophobic patches with elevated aggregation propensity.
+
+An empty list means no liabilities were detected for that category.
+
+### `humanized_vl` for nanobodies
+
+For single-domain (VHH) nanobodies, `humanized_vl` is always `null`. The `vhh_analysis` field on the result entry contains VHH-specific metrics such as hallmark residue analysis and CDR3 length assessment.
+
+### `numbering`
+
+When present, `numbering` contains per-residue Kabat or IMGT numbering tables for the humanized chains. These are useful when mapping mutations back onto a structural model or aligning sequences with reference databases.
+
+## Batch submission
+
+To humanize many variants at once, POST to `/v1/humanizations/batch` with an `items` array of up to **50** submissions. Each item is an independent humanization — credits are charged per item.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/humanizations/batch \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "items": [
+      { "variant_id": "11112222-3333-4444-5555-666677778888" },
+      { "variant_id": "aaaabbbb-cccc-dddd-eeee-ffff00001111" }
+    ]
+  }'
+```
+
+```python Python SDK
+items = [
+    {"variant_id": "11112222-3333-4444-5555-666677778888"},
+    {"variant_id": "aaaabbbb-cccc-dddd-eeee-ffff00001111"},
+]
+
+with KallimaClient("ab_<token>") as client:
+    jobs = list(client.humanizations.submit_batch(items))
+    for job in jobs:
+        print(job.id, job.status)
+```
+
+</CodeGroup>
+
+**Response (202 Accepted)**
+
+```json
+{
+  "items": [
+    {
+      "id": "dddd1111-eeee-2222-ffff-333344445555",
+      "object": "humanization",
+      "status": "pending",
+      "credit_cost": 1,
+      "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+      "results": null
+    },
+    {
+      "id": "eeee2222-ffff-3333-0000-111122223333",
+      "object": "humanization",
+      "status": "pending",
+      "credit_cost": 1,
+      "inputs": { "variant_id": "aaaabbbb-cccc-dddd-eeee-ffff00001111" },
+      "results": null
+    }
+  ]
+}
+```
+
+<Warning>
+The batch endpoint performs a pre-flight credit check before enqueuing any jobs. If the balance is insufficient to cover all items, the entire batch is rejected with `402`. Jobs already enqueued in a partial failure scenario are charged normally.
+
+`Prefer: wait` is not supported on the batch endpoint — synchronous execution of 50 jobs would exceed the request timeout.
+</Warning>
+
+Poll each job individually via `GET /v1/humanizations/{id}`.
+
+## Synchronous mode
+
+For fast turnaround on a single job, pass the `Prefer: wait=<seconds>` header (maximum 120). The server runs the pipeline synchronously and returns `200 OK` with `status=completed` or `status=failed` in one response — no polling required.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/humanizations \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -H "Prefer: wait=60" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/humanizations",
+    headers={
+        "Authorization": "Bearer ab_<token>",
+        "Prefer": "wait=60",
+    },
+    json={"variant_id": "11112222-3333-4444-5555-666677778888"},
+)
+print(resp.status_code)          # 200
+print(resp.headers["Preference-Applied"])  # wait=60
+result = resp.json()
+```
+
+</CodeGroup>
+
+When the server honors the preference it adds a `Preference-Applied: wait=<N>` response header. If the job takes longer than the requested wait window the server falls back to the standard `202 Accepted` async response.
+
+## Cancel a pending job
+
+You can cancel a job while it is still in the `pending` state. Credits are fully refunded — the pipeline never ran.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST \
+  https://api.kallima.bio/v1/humanizations/dddd1111-eeee-2222-ffff-333344445555/cancel \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+with KallimaClient("ab_<token>") as client:
+    job = client.humanizations.cancel("dddd1111-eeee-2222-ffff-333344445555")
+    print(job.status)  # "canceled"
+```
+
+</CodeGroup>
+
+Canceling a job that is already `running`, `completed`, `failed`, or `canceled` returns `409 Conflict`. In-flight cancellation (stopping a running job mid-execution) is not yet supported.

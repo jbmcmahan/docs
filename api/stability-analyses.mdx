@@ -1,0 +1,320 @@
+---
+title: "Stability Analyses API: Developability Scoring"
+description: "Submit stability analysis jobs to score solubility, aggregation, thermostability, predicted melting temperature, and developability for antibody variants."
+---
+
+Stability analysis jobs score your antibody variant across a suite of biophysical properties important for development and manufacture. When a completed structure prediction exists for the same variant, the pipeline automatically uses that PDB for higher-accuracy structure-based scoring. Otherwise it falls back to sequence-only models. Results include solubility, aggregation propensity, thermostability, predicted melting temperature, a composite developability score, and a ranked list of stabilizing point-mutation suggestions.
+
+<Note>
+  Stability analysis costs **3 credits** per submission and requires the **Structure plan** or above. Submitting from a lower plan returns `402 plan_upgrade_required`.
+</Note>
+
+## Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/v1/stability-analyses` | Submit a stability analysis job |
+| `GET` | `/v1/stability-analyses` | List stability analyses for a variant |
+| `GET` | `/v1/stability-analyses/{id}` | Fetch a stability analysis |
+| `POST` | `/v1/stability-analyses/{id}/cancel` | Cancel a pending stability analysis |
+
+---
+
+## The stability analysis object
+
+<ResponseField name="id" type="string" required>
+  Opaque stability-analysis identifier (UUID).
+</ResponseField>
+
+<ResponseField name="object" type="string" required>
+  Polymorphic discriminator. Always `stability_analysis`.
+</ResponseField>
+
+<ResponseField name="status" type="string" required>
+  Lifecycle state: `pending` → `running` → `completed` | `failed`. `canceled` is terminal and only reachable via the cancel endpoint on a still-pending job.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the job was submitted.
+</ResponseField>
+
+<ResponseField name="started_at" type="string | null">
+  ISO-8601 timestamp when execution started. `null` while pending.
+</ResponseField>
+
+<ResponseField name="completed_at" type="string | null">
+  ISO-8601 timestamp when the job completed successfully. `null` otherwise.
+</ResponseField>
+
+<ResponseField name="failed_at" type="string | null">
+  ISO-8601 timestamp when the job failed. `null` unless `status=failed`.
+</ResponseField>
+
+<ResponseField name="canceled_at" type="string | null">
+  ISO-8601 timestamp when the job was canceled. `null` unless `status=canceled`.
+</ResponseField>
+
+<ResponseField name="error" type="object | null">
+  Populated only when `status=failed`. Same shape as a `problem+json` error body.
+
+  <Expandable title="error fields">
+    <ResponseField name="type" type="string">Stable URI identifying the error class.</ResponseField>
+    <ResponseField name="title" type="string">Short human summary, e.g. `Job failed`.</ResponseField>
+    <ResponseField name="status" type="integer">HTTP-like status code, e.g. `500`.</ResponseField>
+    <ResponseField name="detail" type="string">Human-readable failure reason from the executor, e.g. `Stability analysis is not supported for Fc-fusion constructs.`</ResponseField>
+    <ResponseField name="code" type="string">Machine-readable code. Currently always `job_failed`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="credit_cost" type="integer" required>
+  Credits debited at submission. Always `3` for stability analyses.
+</ResponseField>
+
+<ResponseField name="inputs" type="object" required>
+  Echo of the caller's submit body.
+
+  <Expandable title="inputs fields">
+    <ResponseField name="variant_id" type="string">UUID of the variant the job ran against.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="results" type="object | null">
+  Stability scorecard. `null` until `status=completed`.
+
+  <Expandable title="results fields">
+    <ResponseField name="ddg_matrix" type="object | null">
+      Per-position ΔΔG matrix from saturation mutagenesis scoring. Each key is a residue position; each value contains predicted stability effects. `null` when structure-based scoring was not available.
+    </ResponseField>
+    <ResponseField name="solubility_score" type="number | null">
+      Predicted solubility on a 0–1 scale. Higher values indicate better predicted solubility.
+    </ResponseField>
+    <ResponseField name="aggregation_score" type="number | null">
+      Aggregation-propensity score. Lower values are preferable.
+    </ResponseField>
+    <ResponseField name="thermostability_score" type="number | null">
+      Composite thermostability score from the underlying predictor.
+    </ResponseField>
+    <ResponseField name="melting_temp_predicted" type="number | null">
+      Predicted melting temperature in degrees Celsius (°C).
+    </ResponseField>
+    <ResponseField name="developability_score" type="number | null">
+      Composite developability score on a 0–100 scale. Higher is better. Aggregates solubility, aggregation, and thermostability signals.
+    </ResponseField>
+    <ResponseField name="stabilizing_mutations" type="array | null">
+      Top suggested stabilizing point mutations ranked by predicted ΔΔG improvement. Each entry contains the residue, proposed substitution, and delta score.
+    </ResponseField>
+    <ResponseField name="model_versions" type="object | null">
+      Versions of the underlying stability predictors, e.g. `{"thermomab": "0.3.1"}`.
+    </ResponseField>
+    <ResponseField name="structure_result_id" type="string | null">
+      ID of the structure-prediction result row consumed by this analysis, when stability ran against a prior predicted PDB. `null` when the pipeline fell back to sequence-only scoring.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## Submit a stability analysis job
+
+`POST /v1/stability-analyses`
+
+Enqueues a stability analysis pipeline run against the specified variant. Returns `202 Accepted` with `status=pending`. Poll `GET /v1/stability-analyses/{id}` until terminal.
+
+If a completed structure prediction already exists for this variant in your organization, the pipeline will automatically consume that PDB for structure-based ΔΔG scoring and a more accurate thermostability prediction. If none exists, sequence-only models are used.
+
+### Request headers
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer ab_<token>`
+</ParamField>
+
+<ParamField header="Content-Type" type="string" required>
+  `application/json`
+</ParamField>
+
+<ParamField header="Idempotency-Key" type="string">
+  Unique key per logical submission (UUID recommended). Replays with the same key return the cached response without re-enqueuing or re-charging credits.
+</ParamField>
+
+### Request body
+
+<ParamField body="variant_id" type="string" required>
+  UUID of the variant to analyze. Must belong to your organization. Fc-fusion constructs are not supported and will result in `status=failed`.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `202 Accepted` | Job enqueued. Poll for results. |
+| `400 Bad Request` | Malformed body or unknown `variant_id` format. |
+| `401 Unauthorized` | Missing or invalid bearer token. |
+| `402 Payment Required` | Insufficient credits or plan upgrade required (`plan_upgrade_required`). |
+| `404 Not Found` | `variant_id` not found or not owned by your org. |
+| `422 Unprocessable Entity` | Validation error or idempotency key mismatch. |
+| `429 Too Many Requests` | Rate limit or monthly write quota exceeded. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/stability-analyses \
+  -H "Authorization: Bearer ab_your_token_here" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+</CodeGroup>
+
+```json Response (202 Accepted)
+{
+  "id": "bbbb2222-cccc-3333-dddd-444455556666",
+  "object": "stability_analysis",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 3,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": null
+}
+```
+
+---
+
+## List stability analyses for a variant
+
+`GET /v1/stability-analyses`
+
+Returns a cursor-paginated list of stability analysis jobs for one variant, sorted newest-first. `?variant_id=` is required. Listed envelopes include `status`, `credit_cost`, and `inputs` but **omit** `results` — fetch the individual resource for the full scorecard.
+
+### Query parameters
+
+<ParamField query="variant_id" type="string" required>
+  UUID of the variant to list stability analyses for.
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Number of results per page (default 20, max 100).
+</ParamField>
+
+<ParamField query="cursor" type="string">
+  Pagination cursor returned as `next_cursor` in the previous response.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl "https://api.kallima.bio/v1/stability-analyses?variant_id=11112222-3333-4444-5555-666677778888" \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Fetch a stability analysis
+
+`GET /v1/stability-analyses/{id}`
+
+Fetches a single stability-analysis envelope including the full results scorecard when `status=completed`. Cross-resource scoping is strict: passing a non-stability job UUID returns `404`.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the stability analysis to fetch.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/stability-analyses/bbbb2222-cccc-3333-dddd-444455556666 \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+```json Response (200 OK — completed)
+{
+  "id": "bbbb2222-cccc-3333-dddd-444455556666",
+  "object": "stability_analysis",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:16:42+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 3,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": {
+    "ddg_matrix": null,
+    "solubility_score": 0.71,
+    "aggregation_score": 0.18,
+    "thermostability_score": 0.82,
+    "melting_temp_predicted": 72.4,
+    "developability_score": 84,
+    "stabilizing_mutations": [],
+    "model_versions": { "thermomab": "0.3.1" },
+    "structure_result_id": null
+  }
+}
+```
+
+---
+
+## Cancel a pending stability analysis
+
+`POST /v1/stability-analyses/{id}/cancel`
+
+Cancels a stability analysis that has not yet started executing. Returns the updated envelope with `status=canceled`.
+
+**Eligibility.** Only jobs with `status=pending` are cancelable. Submitting against a job that is `running`, `completed`, `failed`, or already `canceled` returns `409 Conflict`.
+
+**Credits.** Canceling a pending job refunds the full 3-credit submission cost to your organization's subscription balance.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the stability analysis to cancel.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `200 OK` | Job canceled; `status=canceled` in the response body. |
+| `404 Not Found` | Stability analysis not found. |
+| `409 Conflict` | Job is not in `pending` state and cannot be canceled. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/stability-analyses/bbbb2222-cccc-3333-dddd-444455556666/cancel \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Understanding the scores
+
+The stability analysis returns several complementary metrics. Here is how to interpret them together:
+
+| Score | Range | Interpretation |
+|-------|-------|---------------|
+| `solubility_score` | 0–1 | Higher is better. Values below 0.4 suggest aggregation or solubility liability risk. |
+| `aggregation_score` | float | Lower is better. High values indicate predicted aggregation-prone regions. |
+| `thermostability_score` | float | Higher is better. Reflects conformational stability. |
+| `melting_temp_predicted` | °C | Higher is better. Antibodies with Tm below ~60°C may have manufacturing challenges. |
+| `developability_score` | 0–100 | Higher is better. A composite of the above signals; scores above 70 are generally considered favorable. |
+
+<Tip>
+  Run a structure prediction job first before submitting a stability analysis. When a completed PDB is available, the pipeline uses structure-based ΔΔG scoring for significantly higher-accuracy thermostability predictions. The `structure_result_id` field in the results will be populated when this occurred.
+</Tip>

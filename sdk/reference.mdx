@@ -1,0 +1,581 @@
+---
+title: "Kallima Python SDK: Full Method Reference"
+description: "Full reference for KallimaClient, Humanizations, Jobs, Job, WebhookVerifier, polling helpers, and error classes exported by the kallima Python package."
+---
+
+This page documents every class, method, and helper function in the public API surface of the `kallima` package. All names are importable directly from `kallima`.
+
+```python
+from kallima import (
+    KallimaClient,
+    KallimaError,
+    InsufficientCreditsError,
+    NotFoundError,
+    RateLimitError,
+    WebhookVerifier,
+    WebhookSignatureError,
+    BatchResult,
+    wait_for_all,
+    iter_batches,
+    Job,
+    Humanizations,
+    Jobs,
+)
+```
+
+---
+
+## KallimaClient
+
+The synchronous HTTP client. Create one instance per application and reuse it across calls. `KallimaClient` is thread-safe with respect to making concurrent requests (each call creates its own httpx transaction), but you should not share a single instance across processes.
+
+```python
+from kallima import KallimaClient
+
+client = KallimaClient("ab_live_...")
+```
+
+### `__init__`
+
+<ParamField path="api_key" type="string" required>
+  An `ab_`-prefixed API token from the Kallima dashboard.
+</ParamField>
+
+<ParamField path="base_url" type="string" default="https://api.kallima.bio">
+  Override the API base URL. Useful for pointing at a local development server during testing.
+</ParamField>
+
+<ParamField path="timeout" type="float" default="30.0">
+  Default request timeout in seconds applied to every HTTP call.
+</ParamField>
+
+### `close()`
+
+Closes the underlying HTTP connection pool. Call this when you are done with the client if you are not using the context manager.
+
+```python
+client = KallimaClient("ab_...")
+try:
+    job = client.humanizations.submit("var_abc123")
+finally:
+    client.close()
+```
+
+### Context manager
+
+`KallimaClient` implements `__enter__` and `__exit__` so you can use it as a context manager. The connection pool is closed automatically when the `with` block exits.
+
+```python
+with KallimaClient("ab_...") as client:
+    job = client.humanizations.submit("var_abc123")
+    job = job.wait()
+```
+
+### Resources
+
+| Attribute | Type | Description |
+|---|---|---|
+| `client.humanizations` | `Humanizations` | Submit, fetch, list, and cancel humanization jobs. |
+| `client.jobs` | `Jobs` | Fetch any job by ID or in bulk. |
+
+---
+
+## Humanizations
+
+Access via `client.humanizations`. Provides CRUD operations and batch submission for humanization jobs.
+
+### `submit`
+
+Submit a single humanization job and return immediately with a `Job` in `pending` status.
+
+<ParamField path="variant_id" type="string" required>
+  The UUID of the variant to humanize.
+</ParamField>
+
+<ParamField path="strategies" type="string[]">
+  Optional list of humanization strategy names to apply. When omitted the API uses its default strategy set.
+</ParamField>
+
+<ParamField path="**extra" type="any">
+  Additional keyword arguments are forwarded verbatim as fields in the request body, allowing you to pass future API parameters without upgrading the SDK.
+</ParamField>
+
+<ResponseField name="returns" type="Job">
+  A `Job` object with `status="pending"`. Call `.wait()` on it to block until completion.
+</ResponseField>
+
+```python
+# Minimal submission
+job = client.humanizations.submit("var_abc123")
+
+# With explicit strategies
+job = client.humanizations.submit(
+    "var_abc123",
+    strategies=["grafting", "resurfacing"],
+)
+
+# Submit and wait
+job = client.humanizations.submit("var_abc123").wait(timeout=300.0)
+print(job.status)   # "completed"
+print(job.results)  # dict with humanization output
+```
+
+### `submit_batch`
+
+Submit a list of humanization payloads in chunks of up to `batch_size` items and yield one `Job` per submitted item.
+
+<ParamField path="items" type="object[]" required>
+  A list of humanization payload dicts. Each must contain at least `{"variant_id": "<uuid>"}` and optionally `"strategies"`.
+</ParamField>
+
+<ParamField path="batch_size" type="integer" default="50">
+  Chunk size. Capped internally at 50, which is the API hard limit per batch request.
+</ParamField>
+
+<ResponseField name="yields" type="Job">
+  One `Job` per submitted item, in submission order.
+</ResponseField>
+
+```python
+payloads = [
+    {"variant_id": "var_001", "strategies": ["grafting"]},
+    {"variant_id": "var_002"},
+    {"variant_id": "var_003"},
+]
+
+jobs = list(client.humanizations.submit_batch(payloads))
+print(f"Submitted {len(jobs)} jobs")
+```
+
+### `get`
+
+Fetch a single humanization job by its ID.
+
+<ParamField path="humanization_id" type="string" required>
+  The UUID of the humanization job to retrieve.
+</ParamField>
+
+<ResponseField name="returns" type="Job">
+  The current state of the job.
+</ResponseField>
+
+```python
+job = client.humanizations.get("job_abc123")
+print(job.status)
+```
+
+### `list`
+
+Iterate over all humanization jobs for a given variant, newest-first. The method follows pagination cursors automatically so callers receive a flat stream regardless of how many pages exist.
+
+<ParamField path="variant_id" type="string" required>
+  The UUID of the variant whose humanization jobs to list.
+</ParamField>
+
+<ParamField path="**params" type="any">
+  Additional query parameters forwarded to `GET /v1/humanizations`.
+</ParamField>
+
+<ResponseField name="yields" type="Job">
+  Each humanization job associated with the variant.
+</ResponseField>
+
+```python
+for job in client.humanizations.list("var_abc123"):
+    print(job.id, job.status)
+```
+
+### `cancel`
+
+Cancel a pending humanization job. Raises `KallimaError` with HTTP 409 if the job is already running and cannot be cancelled.
+
+<ParamField path="humanization_id" type="string" required>
+  The UUID of the humanization job to cancel.
+</ParamField>
+
+<ResponseField name="returns" type="Job">
+  The updated job with `status="canceled"`.
+</ResponseField>
+
+```python
+from kallima import KallimaError
+
+try:
+    job = client.humanizations.cancel("job_abc123")
+    print(job.status)  # "canceled"
+except KallimaError as e:
+    if e.status_code == 409:
+        print("Job is already running; cannot cancel.")
+```
+
+---
+
+## Jobs
+
+Access via `client.jobs`. Provides fetch operations for any job type (not limited to humanizations).
+
+### `get`
+
+Fetch a single job by its ID.
+
+<ParamField path="job_id" type="string" required>
+  The UUID of the job to retrieve.
+</ParamField>
+
+<ResponseField name="returns" type="Job">
+  The current state of the job.
+</ResponseField>
+
+```python
+job = client.jobs.get("job_abc123")
+print(job.job_type, job.status)
+```
+
+### `fetch_many`
+
+Fetch up to 100 jobs in a single API round-trip. IDs that do not exist or belong to a different organization are silently omitted from the returned list.
+
+<ParamField path="job_ids" type="string[]" required>
+  A list of job UUIDs to fetch. Pass an empty list to receive an empty list without making an API call.
+</ParamField>
+
+<ResponseField name="returns" type="Job[]">
+  A list of `Job` objects. The length may be less than `len(job_ids)` if some IDs were not found.
+</ResponseField>
+
+```python
+ids = ["job_001", "job_002", "job_003"]
+jobs = client.jobs.fetch_many(ids)
+
+for job in jobs:
+    print(job.id, job.status)
+```
+
+---
+
+## Job
+
+A lightweight model that wraps the raw API response dictionary. Access typed shorthand properties for the most common fields, or use dict-style access (`job["key"]`) to reach any field returned by the server.
+
+### Properties
+
+<ResponseField name="id" type="string" required>
+  Unique job identifier (UUID).
+</ResponseField>
+
+<ResponseField name="status" type="string" required>
+  One of `pending`, `running`, `completed`, `failed`, or `canceled`.
+</ResponseField>
+
+<ResponseField name="variant_id" type="string" required>
+  UUID of the variant this job was submitted for.
+</ResponseField>
+
+<ResponseField name="job_type" type="string" required>
+  The type of pipeline job (e.g., `humanization`).
+</ResponseField>
+
+<ResponseField name="results" type="object">
+  Populated when `status == "completed"`. Contains the humanization output fields returned by the API.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Populated when `status == "failed"`. A human-readable description of the failure reason.
+</ResponseField>
+
+### `wait`
+
+Block until the job reaches a terminal state (`completed`, `failed`, or `canceled`) and return `self` with updated data.
+
+<ParamField path="timeout" type="float" default="300.0">
+  Maximum wall-clock seconds to wait before raising `TimeoutError`.
+</ParamField>
+
+<ParamField path="poll_interval" type="float" default="5.0">
+  Seconds between status polls.
+</ParamField>
+
+<ResponseField name="returns" type="Job">
+  The same `Job` instance, with `._data` updated to the final server response.
+</ResponseField>
+
+```python
+job = client.humanizations.submit("var_abc123")
+
+try:
+    job = job.wait(timeout=300.0, poll_interval=5.0)
+except TimeoutError:
+    print("Job did not finish in time.")
+    raise
+
+if job.status == "completed":
+    print(job.results)
+elif job.status == "failed":
+    print("Failed:", job.error)
+```
+
+### Dict-style access
+
+Use `job["key"]` to access any field in the raw server response, including fields added by future API versions that do not yet have a named property on `Job`.
+
+```python
+job = client.humanizations.get("job_abc123")
+
+# Named property
+print(job.status)
+
+# Dict-style access for any field
+print(job["created_at"])
+print(job["org_id"])
+```
+
+---
+
+## Polling helpers
+
+### `wait_for_all`
+
+Poll `GET /v1/jobs?ids=...` until every job in `job_ids` reaches a terminal state, then return a `BatchResult` describing the outcome.
+
+<ParamField path="client" type="KallimaClient" required>
+  An authenticated `KallimaClient` instance.
+</ParamField>
+
+<ParamField path="job_ids" type="string[]" required>
+  List of job UUIDs to poll. Pass an empty list to receive an empty `BatchResult` immediately.
+</ParamField>
+
+<ParamField path="timeout" type="float" default="300.0">
+  Maximum wall-clock seconds to wait before raising `TimeoutError`. The error message includes the IDs of jobs that had not yet completed.
+</ParamField>
+
+<ParamField path="poll_interval" type="float" default="5.0">
+  Seconds between polls.
+</ParamField>
+
+<ResponseField name="returns" type="BatchResult">
+  A dataclass with three lists: `completed`, `failed`, and `missing`. See `BatchResult` below.
+</ResponseField>
+
+```python
+from kallima import KallimaClient, wait_for_all
+
+with KallimaClient("ab_...") as client:
+    jobs = list(client.humanizations.submit_batch([
+        {"variant_id": "var_001"},
+        {"variant_id": "var_002"},
+    ]))
+
+    result = wait_for_all(
+        client,
+        [j.id for j in jobs],
+        timeout=600.0,
+        poll_interval=10.0,
+    )
+
+    for job_data in result.completed:
+        print("Done:", job_data["id"], job_data["results"])
+
+    for job_data in result.failed:
+        print("Failed:", job_data["id"], job_data.get("error"))
+```
+
+<Note>
+IDs that are never returned by the API on the first poll (unknown or out of scope) are placed in `result.missing` immediately rather than causing `wait_for_all` to wait indefinitely.
+</Note>
+
+### `iter_batches`
+
+Submit a list of humanization payloads to `POST /v1/humanizations/batch` in chunks and yield each raw response dictionary as it is submitted. Memory usage stays flat on large inputs because each chunk is submitted and yielded before the next chunk is sent.
+
+<ParamField path="client" type="KallimaClient" required>
+  An authenticated `KallimaClient` instance.
+</ParamField>
+
+<ParamField path="items" type="object[]" required>
+  List of humanization submit payloads. Each must have at least `{"variant_id": "<uuid>"}` and optionally `"strategies"`.
+</ParamField>
+
+<ParamField path="batch_size" type="integer" default="50">
+  Chunk size. Capped internally at 50 (the API hard limit).
+</ParamField>
+
+<ResponseField name="yields" type="dict">
+  Raw `Humanization` dicts from each batch response, in submission order.
+</ResponseField>
+
+```python
+from kallima import KallimaClient, iter_batches, wait_for_all
+
+variant_ids = ["var_001", "var_002", "var_003", "var_004"]
+payloads = [{"variant_id": vid} for vid in variant_ids]
+
+with KallimaClient("ab_...") as client:
+    raw_jobs = list(iter_batches(client, payloads, batch_size=50))
+    job_ids = [j["id"] for j in raw_jobs]
+
+    result = wait_for_all(client, job_ids)
+    print(f"{len(result.completed)} completed, {len(result.failed)} failed")
+```
+
+### `BatchResult`
+
+A dataclass returned by `wait_for_all` that partitions jobs by terminal state.
+
+<ResponseField name="completed" type="dict[]">
+  Jobs that reached `status="completed"`. Each item is the raw API response dict for that job.
+</ResponseField>
+
+<ResponseField name="failed" type="dict[]">
+  Jobs that reached `status="failed"` or `status="canceled"`.
+</ResponseField>
+
+<ResponseField name="missing" type="string[]">
+  Job IDs that were never returned by the API. These are either invalid IDs or IDs belonging to a different organization.
+</ResponseField>
+
+```python
+from kallima import BatchResult
+
+result: BatchResult = wait_for_all(client, job_ids)
+
+print(len(result.completed))  # int
+print(len(result.failed))     # int
+print(result.missing)         # list of str IDs
+```
+
+---
+
+## WebhookVerifier
+
+Verifies `Kallima-Signature` headers on incoming webhook deliveries using HMAC-SHA-256. The signing secret is the `whsec_`-prefixed value returned when you register a webhook endpoint.
+
+### `__init__`
+
+<ParamField path="secret" type="string" required>
+  The webhook signing secret from the Kallima dashboard (`whsec_…` prefix). The verifier strips the prefix internally.
+</ParamField>
+
+<ParamField path="tolerance" type="integer" default="300">
+  Maximum age in seconds of the `t=` timestamp in the signature header before the delivery is rejected as a potential replay attack. Defaults to 300 (5 minutes).
+</ParamField>
+
+### `verify`
+
+Verify a raw request body against its `Kallima-Signature` header. Returns `None` on success. Raises `WebhookSignatureError` if the header is malformed, the timestamp is too old, or the HMAC does not match.
+
+<ParamField path="payload" type="bytes" required>
+  The raw (unparsed) request body bytes. Do not parse the JSON before calling `verify`.
+</ParamField>
+
+<ParamField path="signature_header" type="string" required>
+  The value of the `Kallima-Signature` HTTP header as a string.
+</ParamField>
+
+```python
+import json
+from kallima import WebhookVerifier, WebhookSignatureError
+
+verifier = WebhookVerifier("whsec_...")
+
+# Framework-agnostic handler example
+def handle_webhook(raw_body: bytes, headers: dict) -> tuple[int, str]:
+    try:
+        verifier.verify(
+            payload=raw_body,
+            signature_header=headers["Kallima-Signature"],
+        )
+    except WebhookSignatureError as e:
+        return 400, str(e)
+
+    event = json.loads(raw_body)
+    job_id = event.get("job_id")
+    print("Received event for job:", job_id)
+    return 200, "ok"
+```
+
+<Warning>
+Always call `verify` before parsing the payload. Parsing untrusted JSON before verifying the signature defeats the purpose of webhook verification.
+</Warning>
+
+---
+
+## Error classes
+
+All SDK errors inherit from `KallimaError`, so you can catch all of them with a single `except KallimaError` clause or be selective with the subclasses.
+
+### `KallimaError`
+
+Base class for all errors raised by the SDK.
+
+<ResponseField name="message" type="string">
+  Human-readable error description.
+</ResponseField>
+
+<ResponseField name="status_code" type="integer">
+  The HTTP status code from the API response, or `None` for errors that did not originate from an HTTP response.
+</ResponseField>
+
+<ResponseField name="code" type="string">
+  A machine-readable error code string returned by the API (e.g., `"not_found"`), or `None`.
+</ResponseField>
+
+### `InsufficientCreditsError`
+
+Raised when the API returns error code `insufficient_credits` or `plan_required`. Your account does not have enough credits or the requested feature requires a higher plan.
+
+```python
+from kallima import InsufficientCreditsError
+
+try:
+    job = client.humanizations.submit("var_abc123")
+except InsufficientCreditsError:
+    print("Upgrade your plan or add credits in the Kallima dashboard.")
+```
+
+### `RateLimitError`
+
+Raised when the API returns HTTP 429. Includes a `retry_after` attribute indicating how many seconds to wait before retrying.
+
+<ResponseField name="retry_after" type="integer">
+  Seconds to wait before the next request, or `None` if the API did not return a `retry_after_seconds` field.
+</ResponseField>
+
+```python
+import time
+from kallima import RateLimitError
+
+try:
+    job = client.humanizations.submit("var_abc123")
+except RateLimitError as e:
+    if e.retry_after is not None:
+        time.sleep(e.retry_after)
+    else:
+        time.sleep(60)
+```
+
+### `NotFoundError`
+
+Raised when the requested resource (variant, job, etc.) does not exist or is not accessible to your API token.
+
+```python
+from kallima import NotFoundError
+
+try:
+    job = client.humanizations.get("job_does_not_exist")
+except NotFoundError:
+    print("Job not found.")
+```
+
+### `WebhookSignatureError`
+
+Raised by `WebhookVerifier.verify` when signature verification fails. Inspect the exception message for the specific reason (malformed header, expired timestamp, or HMAC mismatch).
+
+```python
+from kallima import WebhookSignatureError
+
+try:
+    verifier.verify(payload=body, signature_header=sig)
+except WebhookSignatureError as e:
+    print("Rejected webhook delivery:", e)
+```

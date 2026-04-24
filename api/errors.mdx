@@ -1,0 +1,330 @@
+---
+title: "API Error Codes and Problem Details"
+description: "How Kallima returns errors: problem+json format, every error code, domain-specific fields, and job-level vs transport-level errors."
+---
+
+Every non-2xx response from the Kallima API follows RFC 9457 (Problem Details for HTTP APIs). The body is always valid JSON with `Content-Type: application/problem+json`, and the shape is identical regardless of whether the failure is a missing resource, an auth check, a validation error, or a server fault. This means you can write a single error-handling path in your client rather than special-casing status codes.
+
+## Error response shape
+
+<ResponseField name="type" type="string" required>
+  A stable URI identifying the error class, always of the form `https://docs.kallima.bio/errors/{code}`. Dereferenceable — follow the link for documentation on that specific error.
+</ResponseField>
+
+<ResponseField name="title" type="string" required>
+  Short human-readable summary of the error class (e.g. `"Insufficient credits"`). Suitable for logging; not for display in UI — use `detail` instead.
+</ResponseField>
+
+<ResponseField name="status" type="number" required>
+  The HTTP status code. Always matches the response status line.
+</ResponseField>
+
+<ResponseField name="detail" type="string" required>
+  Human-readable explanation with runtime values substituted in (e.g. `"Humanization costs 1 credit; balance is 0."`). Safe to display directly to users.
+</ResponseField>
+
+<ResponseField name="instance" type="string" required>
+  The request path that produced the error (e.g. `"/v1/humanizations"`).
+</ResponseField>
+
+<ResponseField name="code" type="string" required>
+  Machine-readable short string. **Branch on this in your code, not on `title`** — titles are for humans and may change; codes are stable.
+</ResponseField>
+
+<ResponseField name="request_id" type="string">
+  A ULID stamped on every request (e.g. `"req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D"`). Include this value when contacting Kallima support.
+</ResponseField>
+
+Some error codes attach additional domain-specific fields directly to the top-level object (see individual codes below).
+
+### Example error body
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/insufficient_credits",
+  "title": "Insufficient credits",
+  "status": 402,
+  "detail": "Humanization costs 1 credit; balance is 0.",
+  "instance": "/v1/humanizations",
+  "code": "insufficient_credits",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D",
+  "credit_cost": 1,
+  "credit_balance": 0
+}
+```
+
+## Error codes
+
+### `400 invalid_request`
+
+The request body or a query parameter is malformed and could not be parsed. This is distinct from `validation_failed` (which means the body parsed but failed schema validation).
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/invalid_request",
+  "title": "Invalid request",
+  "status": 400,
+  "detail": "Invalid pagination cursor.",
+  "instance": "/v1/humanizations",
+  "code": "invalid_request",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D"
+}
+```
+
+---
+
+### `401 unauthorized`
+
+The `Authorization` header is missing, the token does not start with `ab_`, or the token has been revoked.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/unauthorized",
+  "title": "Unauthorized",
+  "status": 401,
+  "detail": "Invalid or missing API token.",
+  "instance": "/v1/variants",
+  "code": "unauthorized",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D"
+}
+```
+
+---
+
+### `402 insufficient_credits`
+
+The operation requires credits and the organization's balance is too low. Two extra fields are always present:
+
+<ResponseField name="credit_cost" type="number">
+  Credits the requested operation would deduct.
+</ResponseField>
+
+<ResponseField name="credit_balance" type="number">
+  Current credit balance of the organization.
+</ResponseField>
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/insufficient_credits",
+  "title": "Insufficient credits",
+  "status": 402,
+  "detail": "Humanization costs 1 credit; balance is 0.",
+  "instance": "/v1/humanizations",
+  "code": "insufficient_credits",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D",
+  "credit_cost": 1,
+  "credit_balance": 0
+}
+```
+
+---
+
+### `402 plan_upgrade_required`
+
+The operation is available on a higher plan tier. One extra field is always present:
+
+<ResponseField name="required_plan" type="string">
+  The minimum plan slug needed (e.g. `"structure"`, `"enterprise"`).
+</ResponseField>
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/plan_upgrade_required",
+  "title": "Plan upgrade required",
+  "status": 402,
+  "detail": "Codon exports require the Structure plan or above.",
+  "instance": "/v1/codon-exports",
+  "code": "plan_upgrade_required",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D",
+  "required_plan": "structure"
+}
+```
+
+---
+
+### `402 plan_required`
+
+The caller's token is not associated with any paid plan. Upgrade in the Kallima dashboard before using API access.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/plan_required",
+  "title": "Plan required",
+  "status": 402,
+  "detail": "API access requires an active plan.",
+  "instance": "/v1/humanizations",
+  "code": "plan_required",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D"
+}
+```
+
+---
+
+### `404 not_found`
+
+The resource identified by the URL does not exist in your organization, or you do not have access to it.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/not_found",
+  "title": "Not found",
+  "status": 404,
+  "detail": "Variant not found.",
+  "instance": "/v1/variants/var_does_not_exist",
+  "code": "not_found",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D"
+}
+```
+
+---
+
+### `409 conflict`
+
+A request with the same `Idempotency-Key` is currently in flight. Wait for the original request to complete, then retry with the same key to receive the cached response.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/conflict",
+  "title": "Duplicate request in flight",
+  "status": 409,
+  "detail": "Another request with this Idempotency-Key is still running. Retry after it completes.",
+  "instance": "/v1/humanizations",
+  "code": "conflict",
+  "request_id": null
+}
+```
+
+---
+
+### `422 idempotency_mismatch`
+
+An `Idempotency-Key` was reused with a different request body. Keys are bound to a specific (method, path, body) tuple — generate a fresh key for each distinct request.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/idempotency_mismatch",
+  "title": "Idempotency key reused with different payload",
+  "status": 422,
+  "detail": "This Idempotency-Key was already used with a different request body. Use a fresh key per distinct request.",
+  "instance": "/v1/humanizations",
+  "code": "idempotency_mismatch",
+  "request_id": null
+}
+```
+
+---
+
+### `422 validation_failed`
+
+The request body parsed successfully but failed schema validation. An `errors` array is always present with per-field details.
+
+<ResponseField name="errors" type="object[]">
+  Array of Pydantic validation error objects. Each entry has `loc` (field path), `msg` (human-readable message), and `type` (error type identifier).
+</ResponseField>
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/validation_failed",
+  "title": "Validation failed",
+  "status": 422,
+  "detail": "Request body failed validation.",
+  "instance": "/v1/humanizations",
+  "code": "validation_failed",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D",
+  "errors": [
+    {
+      "loc": ["body", "variant_id"],
+      "msg": "Field required",
+      "type": "missing"
+    }
+  ]
+}
+```
+
+---
+
+### `429 rate_limit_exceeded`
+
+Your token has exceeded the per-minute request rate. One extra field is always present:
+
+<ResponseField name="retry_after_seconds" type="number">
+  Seconds until the rate window resets. Also present in the `Retry-After` response header.
+</ResponseField>
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/rate_limit_exceeded",
+  "title": "Rate limit exceeded",
+  "status": 429,
+  "detail": "Request rate exceeded 60 per minute. Retry after the window resets.",
+  "instance": "/v1/humanizations",
+  "code": "rate_limit_exceeded",
+  "request_id": null
+}
+```
+
+See [Rate limits and quotas](/api/rate-limits) for retry guidance.
+
+---
+
+### `429 quota_exceeded`
+
+Your organization has exhausted its monthly write quota. The counter resets on the first of next month (UTC). You cannot bypass this limit by retrying — reads still work.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/quota_exceeded",
+  "title": "Monthly quota exceeded",
+  "status": 429,
+  "detail": "Monthly write quota of 25000 has been reached. The counter resets on the first of next month (UTC).",
+  "instance": "/v1/humanizations",
+  "code": "quota_exceeded",
+  "request_id": null
+}
+```
+
+---
+
+### `500 internal_error`
+
+An unexpected server error occurred. Include your `request_id` when contacting support so the Kallima team can locate the relevant logs.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/internal_error",
+  "title": "Internal server error",
+  "status": 500,
+  "detail": "An unexpected error occurred. Include request_id when contacting support.",
+  "instance": "/v1/humanizations",
+  "code": "internal_error",
+  "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D"
+}
+```
+
+<Note>
+  5xx responses are not cached by the idempotency layer. Retrying with the same `Idempotency-Key` after a 5xx will re-run the handler once the 30-second lock window expires.
+</Note>
+
+## Job-level errors vs transport-level errors
+
+The error codes above describe transport-level failures — HTTP responses where the request itself was rejected before or after the handler ran. Job-level errors are different: the HTTP request succeeded (you got a `201`), but the background pipeline failed asynchronously.
+
+When a job transitions to `status: "failed"`, the resource representation includes an `error` field with the **same problem+json shape** as a transport-level error:
+
+```json
+{
+  "id": "hum_01jbx6y6zk6n8q7yj0f5vx2c4e",
+  "variant_id": "var_01jbx6y6zk6n8q7yj0f5vx2c3d",
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "title": "Internal server error",
+    "detail": "Structure prediction failed: GPU OOM on fold step.",
+    "request_id": "req_01JBX6Y6ZK6N8Q7YJ0F5VX2C3D"
+  },
+  "created_at": "2026-04-24T10:00:00.000Z",
+  "completed_at": "2026-04-24T10:03:17.000Z"
+}
+```
+
+You can branch on `error.code` the same way you would for transport-level errors. `internal_error` on a job means the pipeline itself faulted (GPU out of memory, upstream service timeout, etc.) — contact support with the `request_id` if the issue persists.

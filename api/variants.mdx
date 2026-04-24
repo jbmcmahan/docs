@@ -1,0 +1,156 @@
+---
+title: "Variants — Kallima API Reference"
+description: "How Kallima variants represent sequence states of a therapeutic candidate, how they are created, and how variant IDs are used to submit pipeline jobs."
+---
+
+A variant is a specific sequence state of a therapeutic candidate. Where the candidate defines the molecule's high-level properties — its format, drug class, and lineage to parental antibodies — a variant captures the exact amino-acid sequences for each chain at a point in time. Every humanization run, structure prediction, immunogenicity score, and engineering step produces either a result attached to an existing variant or a new variant derived from it, building a tree of sequence iterations under the candidate.
+
+The variant is the unit of work that pipeline jobs operate on. Whenever you submit a job, you identify which sequence state to run against by supplying a `variant_id`. The chain rows attached to that variant define the sequences the compute pipeline uses.
+
+---
+
+## How variants are created
+
+You do not create the initial variant manually. When you call `POST /v1/therapeutic-candidates`, Kallima atomically creates the candidate row **and** its baseline variant (`v1`) in the same transaction. If the variant or chain inserts fail, the candidate row is rolled back, so you never end up with a candidate that has no usable variant.
+
+The create response for a therapeutic candidate includes the `initial_variant_id` field:
+
+```json
+{
+  "id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+  "object": "therapeutic_candidate",
+  "name": "anti-HER2 mab",
+  "format": "mab",
+  "initial_variant_id": "9999eeee-8888-dddd-7777-cccc66665555",
+  ...
+}
+```
+
+Save `initial_variant_id`. It is the value you pass as `variant_id` to every pipeline job endpoint. You do not need any additional API calls before you can start submitting jobs.
+
+<Note>
+  `initial_variant_id` is only populated on the candidate **create** response (`POST /v1/therapeutic-candidates`). It is `null` on `GET` responses for the same candidate. If you need to look up variants created by completed pipeline jobs, use the Kallima dashboard's variant timeline view — a `/v1/variants` listing endpoint will be added in a forthcoming API release.
+</Note>
+
+---
+
+## Chain roles
+
+Each variant is composed of one or more chain rows. Every chain has a `role` that describes its structural and functional position in the molecule. When you supply `initial_chains` to `POST /v1/therapeutic-candidates`, the `role` field on each chain spec determines how the pipeline interprets the sequence.
+
+| Role | Description |
+|------|-------------|
+| `heavy` | Heavy-chain variable region (VH) of a conventional mAb or bispecific arm |
+| `light` | Light-chain variable region (VL) |
+| `vhh` | Single-domain variable region of a nanobody (camelid VHH) |
+| `scfv` | Covalently linked VH–linker–VL single-chain fragment |
+| `fc_only` | Fc region without a variable domain (for Fc-fusion molecules) |
+| `targeting_domain` | Non-antibody targeting moiety (e.g. a cytokine or DARPin fused to an Fc) |
+| `peptide_linker` | Flexible peptide linker connecting two domains; may omit `variable_sequence` |
+
+A typical mAb variant has two chains: one `heavy` (chain ID `H`) and one `light` (chain ID `L`). A nanobody has a single `vhh` chain. Bispecific formats require chains for each arm — for example, a knob-in-hole bispecific might have `H1`, `H2`, and a shared `L`.
+
+---
+
+## Using a variant ID in pipeline jobs
+
+The `variant_id` you pass to pipeline endpoints is always a UUID that identifies a specific variant record. For a newly created candidate, that ID is the `initial_variant_id` from the create response. For a variant produced by a completed pipeline job (for example, a humanized sequence returned by a humanization run), the job result contains the new variant's ID.
+
+The typical integration flow looks like this:
+
+<Steps>
+  <Step title="Register a source antibody">
+    Call `POST /v1/source-antibodies` to register your parental sequence. Note the returned `id`.
+  </Step>
+  <Step title="Create a therapeutic candidate">
+    Call `POST /v1/therapeutic-candidates` with your chain sequences in `initial_chains`. Save `initial_variant_id` from the response.
+  </Step>
+  <Step title="Submit a pipeline job">
+    Pass `initial_variant_id` as `variant_id` to a pipeline endpoint — for example, a humanization job or a structure prediction. The pipeline operates on the exact sequences stored in that variant's chain rows.
+  </Step>
+  <Step title="Retrieve results">
+    When the job completes, the result payload includes the output sequences and, for sequence-generating jobs, the ID of the new variant that was created to hold the output. You can submit further pipeline jobs against that new variant ID to continue the engineering campaign.
+  </Step>
+</Steps>
+
+---
+
+## Variant fields
+
+The following fields are present on variant records returned by the dashboard API and by pipeline job results. They are provided here for reference when building integrations that consume job output.
+
+<ResponseField name="id" type="string" required>
+  Opaque variant identifier (UUID). This is the value you pass as `variant_id` to pipeline jobs.
+</ResponseField>
+
+<ResponseField name="candidate_id" type="string" required>
+  UUID of the therapeutic candidate this variant belongs to.
+</ResponseField>
+
+<ResponseField name="name" type="string" required>
+  Human-readable version label. The baseline variant created at candidate creation time is named `v1`. Pipeline-generated variants are named by the platform (e.g. `v1-humanized-1`).
+</ResponseField>
+
+<ResponseField name="is_baseline" type="boolean" required>
+  `true` for the `v1` variant auto-created with the candidate. At most one variant per candidate is the baseline at any time.
+</ResponseField>
+
+<ResponseField name="parent_variant_id" type="string">
+  UUID of the variant this one was derived from. `null` for the baseline variant.
+</ResponseField>
+
+<ResponseField name="parent_job_id" type="string">
+  UUID of the pipeline job that produced this variant. `null` for manually created or baseline variants.
+</ResponseField>
+
+<ResponseField name="notes" type="string">
+  Optional freeform notes attached to this variant.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the variant was created.
+</ResponseField>
+
+<ResponseField name="updated_at" type="string" required>
+  ISO-8601 timestamp (UTC) of the most recent mutation.
+</ResponseField>
+
+<ResponseField name="chains" type="object[]">
+  Chain rows associated with this variant. Present when the variant is returned with chains (e.g. in pipeline job results).
+  <Expandable title="chain fields">
+    <ResponseField name="id" type="string" required>
+      Opaque chain row identifier (UUID).
+    </ResponseField>
+    <ResponseField name="variant_id" type="string" required>
+      UUID of the parent variant.
+    </ResponseField>
+    <ResponseField name="chain_id" type="string" required>
+      Short label (e.g. `H`, `L`, `VHH`). Uppercase-normalized.
+    </ResponseField>
+    <ResponseField name="role" type="string" required>
+      Chain role. One of: `heavy`, `light`, `vhh`, `scfv`, `fc_only`, `peptide_linker`, `targeting_domain`.
+    </ResponseField>
+    <ResponseField name="variable_sequence" type="string">
+      Amino-acid sequence in single-letter code. `null` for `peptide_linker` rows.
+    </ResponseField>
+    <ResponseField name="constant_region_id" type="string">
+      UUID of the linked constant-region record. `null` if none was specified.
+    </ResponseField>
+    <ResponseField name="source_antibody_id" type="string">
+      UUID of the parental source antibody this chain was derived from. `null` if not tracked.
+    </ResponseField>
+    <ResponseField name="created_at" type="string" required>
+      ISO-8601 timestamp (UTC) when the chain row was created.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## Upcoming: `/v1/variants` listing endpoint
+
+Direct variant management via the `/v1` programmatic API (listing all variants under a candidate, creating additional variants, renaming them) is on the roadmap and will be available in a forthcoming release. For now, variants beyond the initial baseline are created automatically by pipeline jobs, and their IDs are returned in the job result payload.
+
+<Tip>
+  If you need to enumerate all variants for a candidate today, you can do so from the Kallima dashboard's variant timeline view, or by listing the pipeline jobs for the candidate and reading the `output_variant_id` from each completed job result.
+</Tip>

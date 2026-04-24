@@ -1,0 +1,108 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "name": "Kallima",
+  "theme": "luma",
+  "colors": {
+    "primary": "#2563EB",
+    "light": "#EFF6FF",
+    "dark": "#1E3A8A"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/jbmcmahan/antibody"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "authentication"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/data-model",
+              "concepts/jobs",
+              "concepts/credits"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/humanization",
+              "guides/structure-prediction",
+              "guides/stability-analysis",
+              "guides/immunogenicity",
+              "guides/adc-design",
+              "guides/webhooks"
+            ]
+          },
+          {
+            "group": "Python SDK",
+            "pages": [
+              "sdk/overview",
+              "sdk/installation",
+              "sdk/reference"
+            ]
+          },
+          {
+            "group": "Help",
+            "pages": [
+              "troubleshooting",
+              "pricing"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api/overview",
+              "api/errors",
+              "api/pagination",
+              "api/rate-limits"
+            ]
+          },
+          {
+            "group": "Resources",
+            "pages": [
+              "api/projects",
+              "api/source-antibodies",
+              "api/therapeutic-candidates",
+              "api/variants"
+            ]
+          },
+          {
+            "group": "Pipeline Jobs",
+            "pages": [
+              "api/humanizations",
+              "api/structure-predictions",
+              "api/stability-analyses",
+              "api/immunogenicity-analyses",
+              "api/complex-predictions",
+              "api/adc-designs"
+            ]
+          },
+          {
+            "group": "Webhooks",
+            "pages": [
+              "api/webhooks",
+              "api/webhook-deliveries"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

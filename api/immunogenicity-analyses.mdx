@@ -1,0 +1,319 @@
+---
+title: "Immunogenicity Analyses API: Epitope Prediction"
+description: "Submit immunogenicity analysis jobs to predict MHC-I/II and B-cell epitopes, get a composite risk score, and receive de-immunization mutation suggestions."
+---
+
+Immunogenicity analysis jobs predict the immune response risk of your antibody variant. The pipeline identifies potential T-cell epitopes presented by MHC class I and class II molecules, linear B-cell epitopes, and computes a composite risk score across all three pathways. When risk is detected, the pipeline also suggests de-immunization mutations that reduce predicted immunogenicity while preserving binding function. Jobs are asynchronous—submit returns `202 Accepted`, and you poll until terminal.
+
+<Note>
+  Immunogenicity analysis costs **2 credits** per submission and requires the **Complete plan** or above. Submitting from a lower plan returns `402 plan_upgrade_required`.
+</Note>
+
+## Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/v1/immunogenicity-analyses` | Submit an immunogenicity analysis job |
+| `GET` | `/v1/immunogenicity-analyses` | List immunogenicity analyses for a variant |
+| `GET` | `/v1/immunogenicity-analyses/{id}` | Fetch an immunogenicity analysis |
+| `POST` | `/v1/immunogenicity-analyses/{id}/cancel` | Cancel a pending immunogenicity analysis |
+
+---
+
+## The immunogenicity analysis object
+
+<ResponseField name="id" type="string" required>
+  Opaque immunogenicity-analysis identifier (UUID).
+</ResponseField>
+
+<ResponseField name="object" type="string" required>
+  Polymorphic discriminator. Always `immunogenicity_analysis`.
+</ResponseField>
+
+<ResponseField name="status" type="string" required>
+  Lifecycle state: `pending` → `running` → `completed` | `failed`. `canceled` is terminal and only reachable via the cancel endpoint on a still-pending job.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the job was submitted.
+</ResponseField>
+
+<ResponseField name="started_at" type="string | null">
+  ISO-8601 timestamp when execution started. `null` while pending.
+</ResponseField>
+
+<ResponseField name="completed_at" type="string | null">
+  ISO-8601 timestamp when the job completed successfully. `null` otherwise.
+</ResponseField>
+
+<ResponseField name="failed_at" type="string | null">
+  ISO-8601 timestamp when the job failed. `null` unless `status=failed`.
+</ResponseField>
+
+<ResponseField name="canceled_at" type="string | null">
+  ISO-8601 timestamp when the job was canceled. `null` unless `status=canceled`.
+</ResponseField>
+
+<ResponseField name="error" type="object | null">
+  Populated only when `status=failed`. Same shape as a `problem+json` error body.
+
+  <Expandable title="error fields">
+    <ResponseField name="type" type="string">Stable URI identifying the error class.</ResponseField>
+    <ResponseField name="title" type="string">Short human summary, e.g. `Job failed`.</ResponseField>
+    <ResponseField name="status" type="integer">HTTP-like status code, e.g. `500`.</ResponseField>
+    <ResponseField name="detail" type="string">Human-readable failure reason from the executor, e.g. `ValueError: VH sequence is empty`.</ResponseField>
+    <ResponseField name="code" type="string">Machine-readable code. Currently always `job_failed`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="credit_cost" type="integer" required>
+  Credits debited at submission. Always `2` for immunogenicity analyses.
+</ResponseField>
+
+<ResponseField name="inputs" type="object" required>
+  Echo of the caller's submit body.
+
+  <Expandable title="inputs fields">
+    <ResponseField name="variant_id" type="string">UUID of the variant the job ran against.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="results" type="object | null">
+  Epitope predictions, risk scores, and de-immunization suggestions. `null` until `status=completed`.
+
+  <Expandable title="results fields">
+    <ResponseField name="mhc1_epitopes" type="array | null">
+      Predicted MHC class I epitopes with binding affinities. Each entry contains peptide sequence, allele, predicted IC50, and percentile rank.
+    </ResponseField>
+    <ResponseField name="mhc2_epitopes" type="array | null">
+      Predicted MHC class II epitopes with binding affinities. Each entry contains peptide sequence, allele, and predicted binding strength.
+    </ResponseField>
+    <ResponseField name="bcell_epitopes" type="array | null">
+      Predicted linear B-cell epitopes. Each entry contains sequence, start position, end position, and score.
+    </ResponseField>
+    <ResponseField name="deimmunization_suggestions" type="array | null">
+      Point mutations that lower predicted immunogenicity risk. Each entry contains residue, proposed substitution, affected epitopes, and predicted risk reduction.
+    </ResponseField>
+    <ResponseField name="risk_score" type="number | null">
+      Composite immunogenicity risk score on a 0–1 scale. Higher values indicate greater predicted immunogenicity risk.
+    </ResponseField>
+    <ResponseField name="mhc1_risk" type="number | null">
+      MHC class I contribution to the composite risk score (0–1).
+    </ResponseField>
+    <ResponseField name="mhc2_risk" type="number | null">
+      MHC class II contribution to the composite risk score (0–1).
+    </ResponseField>
+    <ResponseField name="bcell_risk" type="number | null">
+      B-cell contribution to the composite risk score (0–1).
+    </ResponseField>
+    <ResponseField name="model_versions" type="object | null">
+      Versions of the underlying predictors, e.g. `{"mhcflurry": "2.1.4"}`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## Submit an immunogenicity analysis job
+
+`POST /v1/immunogenicity-analyses`
+
+Enqueues an immunogenicity analysis pipeline run against the specified variant. Returns `202 Accepted` with `status=pending`. Poll `GET /v1/immunogenicity-analyses/{id}` until terminal.
+
+scFv constructs are fully supported — the VH and VL domains are concatenated with the linker sequence and scored as a single chain.
+
+### Request headers
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer ab_<token>`
+</ParamField>
+
+<ParamField header="Content-Type" type="string" required>
+  `application/json`
+</ParamField>
+
+<ParamField header="Idempotency-Key" type="string">
+  Unique key per logical submission (UUID recommended). Replays with the same key return the cached response without re-enqueuing or re-charging credits.
+</ParamField>
+
+### Request body
+
+<ParamField body="variant_id" type="string" required>
+  UUID of the variant to analyze. Must belong to your organization. scFv constructs are scored as the concatenated VH+linker+VL sequence.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `202 Accepted` | Job enqueued. Poll for results. |
+| `400 Bad Request` | Malformed body or unknown `variant_id` format. |
+| `401 Unauthorized` | Missing or invalid bearer token. |
+| `402 Payment Required` | Insufficient credits or plan upgrade required (`plan_upgrade_required`). |
+| `404 Not Found` | `variant_id` not found or not owned by your org. |
+| `422 Unprocessable Entity` | Validation error or idempotency key mismatch. |
+| `429 Too Many Requests` | Rate limit or monthly write quota exceeded. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/immunogenicity-analyses \
+  -H "Authorization: Bearer ab_your_token_here" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+</CodeGroup>
+
+```json Response (202 Accepted)
+{
+  "id": "cccc3333-dddd-4444-eeee-555566667777",
+  "object": "immunogenicity_analysis",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 2,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": null
+}
+```
+
+---
+
+## List immunogenicity analyses for a variant
+
+`GET /v1/immunogenicity-analyses`
+
+Returns a cursor-paginated list of immunogenicity analysis jobs for one variant, sorted newest-first. `?variant_id=` is required. Listed envelopes include `status`, `credit_cost`, and `inputs` but **omit** `results` — fetch the individual resource for the full epitope data.
+
+### Query parameters
+
+<ParamField query="variant_id" type="string" required>
+  UUID of the variant to list immunogenicity analyses for.
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Number of results per page (default 20, max 100).
+</ParamField>
+
+<ParamField query="cursor" type="string">
+  Pagination cursor returned as `next_cursor` in the previous response.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl "https://api.kallima.bio/v1/immunogenicity-analyses?variant_id=11112222-3333-4444-5555-666677778888" \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Fetch an immunogenicity analysis
+
+`GET /v1/immunogenicity-analyses/{id}`
+
+Fetches a single immunogenicity-analysis envelope including the full results when `status=completed`. Cross-resource scoping is strict: passing a non-immunogenicity job UUID returns `404`.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the immunogenicity analysis to fetch.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/immunogenicity-analyses/cccc3333-dddd-4444-eeee-555566667777 \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+```json Response (200 OK — completed)
+{
+  "id": "cccc3333-dddd-4444-eeee-555566667777",
+  "object": "immunogenicity_analysis",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:17:05+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 2,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": {
+    "mhc1_epitopes": [],
+    "mhc2_epitopes": [],
+    "bcell_epitopes": [],
+    "deimmunization_suggestions": [],
+    "risk_score": 0.22,
+    "mhc1_risk": 0.15,
+    "mhc2_risk": 0.28,
+    "bcell_risk": 0.11,
+    "model_versions": { "mhcflurry": "2.1.4" }
+  }
+}
+```
+
+---
+
+## Cancel a pending immunogenicity analysis
+
+`POST /v1/immunogenicity-analyses/{id}/cancel`
+
+Cancels an immunogenicity analysis that has not yet started executing. Returns the updated envelope with `status=canceled`.
+
+**Eligibility.** Only jobs with `status=pending` are cancelable. Submitting against a job that is `running`, `completed`, `failed`, or already `canceled` returns `409 Conflict`.
+
+**Credits.** Canceling a pending job refunds the full 2-credit submission cost to your organization's subscription balance.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the immunogenicity analysis to cancel.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `200 OK` | Job canceled; `status=canceled` in the response body. |
+| `404 Not Found` | Immunogenicity analysis not found. |
+| `409 Conflict` | Job is not in `pending` state and cannot be canceled. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/immunogenicity-analyses/cccc3333-dddd-4444-eeee-555566667777/cancel \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Understanding risk scores
+
+The `risk_score` is a composite of the three pathway contributions. Here is how to interpret them:
+
+| Score | Range | Interpretation |
+|-------|-------|---------------|
+| `risk_score` | 0–1 | Composite risk. Values below 0.30 are generally low concern. Values above 0.60 may warrant de-immunization. |
+| `mhc1_risk` | 0–1 | CD8+ T-cell pathway contribution. Driven by binding of 8–11-mer peptides to MHC-I alleles. |
+| `mhc2_risk` | 0–1 | CD4+ T-cell pathway contribution. Driven by binding of 13–25-mer peptides to MHC-II alleles. |
+| `bcell_risk` | 0–1 | B-cell pathway contribution. Identifies surface-accessible linear epitopes. |
+
+<Tip>
+  When `deimmunization_suggestions` contains entries, apply those mutations to your variant in the Kallima dashboard and re-submit an immunogenicity analysis to confirm the predicted risk reduction before proceeding to the next development stage.
+</Tip>

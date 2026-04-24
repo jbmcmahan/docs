@@ -1,0 +1,228 @@
+---
+title: "Predicting antibody 3D structure with ImmuneBuilder"
+description: "Submit a structure prediction job, poll for results, download the PDB file, and understand confidence scores and CDR loop geometry for Fabs and nanobodies."
+---
+
+Structure prediction gives you a 3D atomic model of your antibody's variable region without requiring experimental crystallography or cryo-EM. Kallima uses [ImmuneBuilder](https://github.com/oxpig/ImmuneBuilder) — specifically **ABodyBuilder2** for Fv/Fab constructs and **NanoBodyBuilder2** for single-domain VHH nanobodies. The resulting PDB file is ready for visualization in Mol*, PyMOL, or ChimeraX, and is automatically consumed by downstream stability analysis jobs.
+
+## Prerequisites
+
+- An API token with `ab_` prefix. See [Authentication](/authentication).
+- A `variant_id` for the sequence you want to model. Variants are created when you register a therapeutic candidate.
+- Your organization must be on the **Structure plan** or higher. Lower plans receive `402 plan_upgrade_required`.
+
+<Note>
+Structure prediction costs **5 credits** per submission.
+</Note>
+
+## Submit a structure prediction job
+
+POST to `/v1/structure-predictions` with your `variant_id`. The server enqueues the job and returns `202 Accepted` immediately.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/structure-predictions \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/structure-predictions",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={"variant_id": "11112222-3333-4444-5555-666677778888"},
+)
+job = resp.json()
+print(job["id"], job["status"])  # "aaaa1111-..." "pending"
+```
+
+</CodeGroup>
+
+**Response (202 Accepted)**
+
+```json
+{
+  "id": "aaaa1111-bbbb-2222-cccc-333344445555",
+  "object": "structure_prediction",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 5,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": null
+}
+```
+
+<Warning>
+scFv and Fc-fusion constructs are not currently supported by ImmuneBuilder. Submitting one of these molecule types will result in `status=failed` with a descriptive error message. Fv (VH+VL) and nanobody (VHH) constructs are fully supported.
+</Warning>
+
+## Poll for results
+
+Poll `GET /v1/structure-predictions/{id}` until `status` is `completed` or `failed`. Structure prediction typically completes in 30–120 seconds depending on sequence length and queue depth.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/structure-predictions/aaaa1111-bbbb-2222-cccc-333344445555 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import time
+import httpx
+
+job_id = "aaaa1111-bbbb-2222-cccc-333344445555"
+headers = {"Authorization": "Bearer ab_<token>"}
+
+while True:
+    resp = httpx.get(
+        f"https://api.kallima.bio/v1/structure-predictions/{job_id}",
+        headers=headers,
+    )
+    job = resp.json()
+    if job["status"] in ("completed", "failed", "canceled"):
+        break
+    time.sleep(10)
+
+if job["status"] == "completed":
+    print(job["results"]["pdb_url"])
+else:
+    print("Failed:", job["error"]["detail"])
+```
+
+</CodeGroup>
+
+**Response (completed)**
+
+```json
+{
+  "id": "aaaa1111-bbbb-2222-cccc-333344445555",
+  "object": "structure_prediction",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:16:10+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 5,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": {
+    "model_used": "ABodyBuilder2",
+    "confidence_score": 0.87,
+    "per_residue_plddt": null,
+    "cdr_analysis": [
+      { "loop": "CDRH3", "mean_plddt": 0.74, "length": 12 },
+      { "loop": "CDRL3", "mean_plddt": 0.83, "length": 9 }
+    ],
+    "humanization_result_id": null,
+    "pdb_url": "https://<project>.supabase.co/storage/v1/object/sign/structures/...?token=...",
+    "pdb_url_expires_at": "2026-04-22T15:16:10+00:00"
+  }
+}
+```
+
+## Understand the result fields
+
+### `model_used`
+
+Tells you which ImmuneBuilder model produced the structure:
+
+| Value | Applied when |
+|---|---|
+| `ABodyBuilder2` | The variant has both a heavy chain (VH) and a light chain (VL), forming a standard Fv or Fab. |
+| `NanoBodyBuilder2` | The variant has a single VHH chain — a camelid-derived nanobody. |
+
+### `confidence_score`
+
+The mean per-residue pLDDT (predicted local distance difference test) across the entire structure, on a 0–1 scale. This is the same confidence metric used by AlphaFold2:
+
+- **≥ 0.90** — very high confidence; the backbone geometry is likely accurate.
+- **0.70–0.90** — confident; backbone is generally reliable.
+- **0.50–0.70** — low confidence; side chain positions may be unreliable.
+- **< 0.50** — very low confidence; treat as a rough fold guide only.
+
+CDR loops, especially CDRH3, typically show lower pLDDT values than framework regions because they adopt diverse conformations in solution.
+
+### `cdr_analysis`
+
+An array of per-loop geometry summaries. Each entry contains:
+
+- `loop` — the CDR name (e.g., `CDRH1`, `CDRH2`, `CDRH3`, `CDRL1`, `CDRL2`, `CDRL3`).
+- `mean_plddt` — mean confidence for the residues in this loop.
+- `length` — number of residues in the loop.
+
+Use low CDRH3 confidence as a flag to consider experimental structure determination if binding-site geometry is critical to your program.
+
+### `pdb_url` and `pdb_url_expires_at`
+
+`pdb_url` is a **short-lived signed URL** (1-hour TTL) that points to the PDB file in Kallima's storage. After `pdb_url_expires_at` the URL returns an error — simply re-fetch the resource to get a fresh URL.
+
+<Note>
+`pdb_url` is only populated on `GET /v1/structure-predictions/{id}` (the single-resource endpoint). List responses (`GET /v1/structure-predictions?variant_id=...`) omit it — fetch the individual resource to download the file.
+</Note>
+
+## Download the PDB
+
+Once you have a valid `pdb_url`, download the file with any HTTP client.
+
+<CodeGroup>
+
+```bash curl
+curl -L "<pdb_url>" -o model.pdb
+```
+
+```python Python SDK
+import httpx
+
+pdb_url = job["results"]["pdb_url"]
+pdb_bytes = httpx.get(pdb_url).content
+with open("model.pdb", "wb") as f:
+    f.write(pdb_bytes)
+```
+
+</CodeGroup>
+
+The downloaded file is a standard PDB format compatible with PyMOL, ChimeraX, VMD, and the Mol* viewer embedded in the Kallima dashboard.
+
+<Tip>
+If you need to renew an expired URL without re-running the prediction, just re-fetch `GET /v1/structure-predictions/{id}` — it mints a new 1-hour URL on every call without consuming credits.
+</Tip>
+
+## Structure prediction and stability analysis
+
+When you submit a stability analysis job against the same variant, Kallima automatically detects the most recent completed structure prediction and uses its PDB to run structure-informed scoring. You do not need to pass any additional parameters — the pipeline links the jobs internally. The `structure_result_id` field on the stability result confirms which prediction was used.
+
+## Cancel a pending job
+
+Cancel a job while it is still in `pending` state to reclaim your credits.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST \
+  https://api.kallima.bio/v1/structure-predictions/aaaa1111-bbbb-2222-cccc-333344445555/cancel \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import httpx
+
+httpx.post(
+    "https://api.kallima.bio/v1/structure-predictions/aaaa1111-bbbb-2222-cccc-333344445555/cancel",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+```
+
+</CodeGroup>
+
+Canceling a job that is already `running`, `completed`, `failed`, or `canceled` returns `409 Conflict`. Credits are fully refunded when a `pending` job is canceled.

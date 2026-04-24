@@ -1,0 +1,122 @@
+---
+title: "Install and Configure the Kallima Python SDK"
+description: "Install the kallima Python package with pip or uv, initialize KallimaClient with your API key, and configure timeout and base URL before your first call."
+---
+
+The `kallima` package is a pure-Python library with a single runtime dependency (`httpx>=0.27`). Python 3.10 or later is required. The steps below walk you through installation, API key setup, and common client configurations.
+
+<Steps>
+  <Step title="Install the package">
+    Install `kallima` from PyPI using your preferred package manager.
+
+    <CodeGroup>
+
+    ```bash pip
+    pip install kallima
+    ```
+
+    ```bash uv
+    uv add kallima
+    ```
+
+    </CodeGroup>
+
+    <Tip>
+    Pin the SDK to a minor version in production (e.g., `kallima>=0.1,<0.2`) so that future breaking changes don't affect your environment automatically.
+    </Tip>
+  </Step>
+
+  <Step title="Create a client with your API key">
+    Retrieve an `ab_`-prefixed API token from the Kallima dashboard and pass it directly to `KallimaClient`.
+
+    ```python
+    from kallima import KallimaClient
+
+    client = KallimaClient("ab_live_...")
+    ```
+
+    <Warning>
+    Never commit API keys to source control. Use environment variables or a secrets manager instead — see the next step.
+    </Warning>
+  </Step>
+
+  <Step title="Load the API key from an environment variable">
+    The recommended approach is to read the key from the environment so it stays out of your codebase.
+
+    ```python
+    import os
+    from kallima import KallimaClient
+
+    client = KallimaClient(os.environ["KALLIMA_API_KEY"])
+    ```
+
+    Set the variable in your shell or `.env` file before running your script:
+
+    ```bash
+    export KALLIMA_API_KEY="ab_live_..."
+    ```
+  </Step>
+
+  <Step title="Use the context manager pattern">
+    Wrapping the client in a `with` block ensures the underlying HTTP connection pool is released when you are done, even if an exception occurs.
+
+    ```python
+    import os
+    from kallima import KallimaClient
+
+    with KallimaClient(os.environ["KALLIMA_API_KEY"]) as client:
+        job = client.humanizations.submit("var_abc123")
+        job = job.wait()
+        print(job.status, job.results)
+    ```
+
+    If you manage the lifecycle yourself (e.g., in a long-running server process), call `client.close()` explicitly when you no longer need the client.
+
+    ```python
+    client = KallimaClient(os.environ["KALLIMA_API_KEY"])
+    try:
+        job = client.humanizations.submit("var_abc123")
+        job = job.wait()
+    finally:
+        client.close()
+    ```
+  </Step>
+</Steps>
+
+## Client options
+
+### Custom timeout
+
+The default request timeout is 30 seconds. Increase it for endpoints that may take longer, or set it to `0` to disable timeouts entirely (not recommended in production).
+
+```python
+from kallima import KallimaClient
+
+# 60-second timeout for all requests
+client = KallimaClient("ab_...", timeout=60.0)
+```
+
+### Custom base URL
+
+Override `base_url` to point the client at a local development server or a staging environment. This is useful for integration tests without hitting the production API.
+
+```python
+from kallima import KallimaClient
+
+# Point at a local server for testing
+client = KallimaClient("ab_test_...", base_url="http://localhost:8000")
+```
+
+<Note>
+The default `base_url` is `https://api.kallima.bio`. You do not need to set it in production.
+</Note>
+
+## Verifying the installation
+
+After installing, confirm the package imports correctly:
+
+```python
+import kallima
+print(kallima.KallimaClient)
+# <class 'kallima.client.KallimaClient'>
+```

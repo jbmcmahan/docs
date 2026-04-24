@@ -1,0 +1,369 @@
+---
+title: "Quickstart: Your First Humanization in Kallima"
+description: "Create a project, register a source antibody, create a therapeutic candidate, and submit your first humanization job in five minutes using the dashboard or API."
+---
+
+This guide walks you through the complete Kallima workflow end to end: from creating your account to reading humanization results. You can follow along using the dashboard UI, the REST API directly with `curl`, or the Python SDK. All three paths produce the same output.
+
+## Dashboard walkthrough
+
+If you prefer a point-and-click workflow, the dashboard at [www.kallima.bio](https://www.kallima.bio) covers every step without writing any code.
+
+<Steps>
+  <Step title="Sign up">
+    Go to [kallima.bio/signup](https://www.kallima.bio/signup) and create an account. The Free plan gives you 30 credits per month with no credit card required — enough to run about 30 humanizations.
+  </Step>
+
+  <Step title="Create a project">
+    After signing in, click **New project** on the Projects page. Give your project a name (for example, `Adalimumab humanization`) and save it. Projects are the top-level container for all your antibodies, candidates, and results.
+  </Step>
+
+  <Step title="Register a source antibody">
+    Inside your project, click **Add source antibody**. Paste your VH sequence (and VL sequence for a mAb) in single-letter amino acid code. Set the species origin and molecule type, then save. The source antibody is the parental sequence you'll track variants from.
+  </Step>
+
+  <Step title="Create a therapeutic candidate">
+    Click **New candidate**. Name it, select `mab` as the format, and attach your source antibody. Kallima automatically creates the baseline variant (`v1`) from the chains you provide — you can submit pipeline jobs against this variant immediately.
+  </Step>
+
+  <Step title="Submit a humanization job">
+    Open the candidate and select the `v1` variant. Click **Run humanization**. The job is queued immediately.
+  </Step>
+
+  <Step title="Review results">
+    The job status card updates from **Pending** → **Running** → **Completed**. Open the completed job to see per-strategy humanized sequences, OASis humanness scores, mutation counts, and detected liabilities side by side.
+  </Step>
+</Steps>
+
+---
+
+## API and SDK walkthrough
+
+The programmatic path requires a Team plan API token. If you haven't created one yet, see the [authentication guide](/authentication) first.
+
+The complete flow over the API is:
+
+```
+POST /v1/projects          (or use an existing project id)
+POST /v1/source-antibodies
+POST /v1/therapeutic-candidates
+POST /v1/humanizations
+GET  /v1/humanizations/{id}   ← poll until completed
+```
+
+### Install the SDK (optional)
+
+```bash
+pip install kallima
+```
+
+### Set your token
+
+<CodeGroup>
+
+```bash curl
+export KALLIMA_API_KEY="ab_your_token_here"
+```
+
+```python python
+import kallima
+client = kallima.KallimaClient(api_key="ab_your_token_here")
+```
+
+</CodeGroup>
+
+---
+
+### Step 1 — Get a project ID
+
+You can use an existing project from the dashboard, or list your projects via the API.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/projects \
+  -H "Authorization: Bearer $KALLIMA_API_KEY"
+```
+
+```python python
+projects = client.get("/v1/projects")
+project_id = projects["data"][0]["id"]
+print(project_id)
+```
+
+</CodeGroup>
+
+**Response**
+
+```json
+{
+  "data": [
+    {
+      "id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+      "name": "Adalimumab humanization",
+      "org_id": "f8c1e2a3-4b5d-6e7f-8091-a2b3c4d5e6f7",
+      "created_at": "2026-04-21T14:00:00+00:00"
+    }
+  ],
+  "has_more": false,
+  "next_cursor": null
+}
+```
+
+---
+
+### Step 2 — Register a source antibody
+
+Register the parental sequence under your project. The API validates that the sequences are real amino acid strings and enforces the mAb/nanobody constraint.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/source-antibodies \
+  -H "Authorization: Bearer $KALLIMA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+    "name": "Adalimumab",
+    "species_origin": "mouse",
+    "molecule_type": "mab",
+    "vh_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+    "vl_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK"
+  }'
+```
+
+```python python
+source_ab = client.post("/v1/source-antibodies", {
+    "project_id": project_id,
+    "name": "Adalimumab",
+    "species_origin": "mouse",
+    "molecule_type": "mab",
+    "vh_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+    "vl_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+})
+source_ab_id = source_ab["id"]
+```
+
+</CodeGroup>
+
+**Response (201 Created)**
+
+```json
+{
+  "id": "a1b2c3d4-e5f6-4789-89ab-cdef01234567",
+  "name": "Adalimumab",
+  "species_origin": "mouse",
+  "molecule_type": "mab",
+  "vh_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+  "vl_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+  "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+  "created_at": "2026-04-21T14:05:00+00:00"
+}
+```
+
+<Tip>
+  Registering a source antibody does not cost credits. Credits are only debited when a pipeline job (humanization, structure, etc.) succeeds.
+</Tip>
+
+---
+
+### Step 3 — Create a therapeutic candidate
+
+Creating a candidate automatically creates its baseline variant (`v1`) from the `initial_chains` you supply. The response includes `initial_variant_id` — save it, because that's what you pass when you submit pipeline jobs.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/therapeutic-candidates \
+  -H "Authorization: Bearer $KALLIMA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+    "name": "Adalimumab lead",
+    "format": "mab",
+    "drug_class": "naked_antibody",
+    "source_antibody_ids": ["a1b2c3d4-e5f6-4789-89ab-cdef01234567"],
+    "initial_chains": [
+      {
+        "chain_id": "H",
+        "role": "heavy",
+        "variable_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS"
+      },
+      {
+        "chain_id": "L",
+        "role": "light",
+        "variable_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK"
+      }
+    ]
+  }'
+```
+
+```python python
+candidate = client.post("/v1/therapeutic-candidates", {
+    "project_id": project_id,
+    "name": "Adalimumab lead",
+    "format": "mab",
+    "drug_class": "naked_antibody",
+    "source_antibody_ids": [source_ab_id],
+    "initial_chains": [
+        {
+            "chain_id": "H",
+            "role": "heavy",
+            "variable_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+        },
+        {
+            "chain_id": "L",
+            "role": "light",
+            "variable_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+        },
+    ],
+})
+variant_id = candidate["initial_variant_id"]
+print("Baseline variant:", variant_id)
+```
+
+</CodeGroup>
+
+**Response (201 Created)**
+
+```json
+{
+  "id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+  "object": "therapeutic_candidate",
+  "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+  "name": "Adalimumab lead",
+  "format": "mab",
+  "drug_class": "naked_antibody",
+  "format_metadata": {},
+  "description": null,
+  "source_antibody_ids": ["a1b2c3d4-e5f6-4789-89ab-cdef01234567"],
+  "antigen_ids": [],
+  "initial_variant_id": "11112222-3333-4444-5555-666677778888",
+  "created_at": "2026-04-23T14:15:00+00:00",
+  "updated_at": "2026-04-23T14:15:00+00:00"
+}
+```
+
+---
+
+### Step 4 — Submit a humanization job
+
+Submit the job against the baseline variant. The API returns `202 Accepted` immediately with `status: "pending"` — the pipeline runs asynchronously.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/humanizations \
+  -H "Authorization: Bearer $KALLIMA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+```python python
+job = client.post("/v1/humanizations", {
+    "variant_id": variant_id,
+})
+job_id = job["id"]
+print("Job submitted:", job_id, "| status:", job["status"])
+```
+
+</CodeGroup>
+
+**Response (202 Accepted)**
+
+```json
+{
+  "id": "dddd1111-eeee-2222-ffff-333344445555",
+  "object": "humanization",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 1,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": null
+}
+```
+
+<Note>
+  Humanization costs **1 credit**. Credits are debited at submission. If the job fails, the credit is refunded automatically.
+</Note>
+
+---
+
+### Step 5 — Poll for results
+
+Poll `GET /v1/humanizations/{id}` until `status` is `"completed"` or `"failed"`. The `results` array populates once the job completes.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/humanizations/dddd1111-eeee-2222-ffff-333344445555 \
+  -H "Authorization: Bearer $KALLIMA_API_KEY"
+```
+
+```python python
+import time
+
+while True:
+    result = client.get(f"/v1/humanizations/{job_id}")
+    status = result["status"]
+    print("Status:", status)
+    if status in ("completed", "failed", "canceled"):
+        break
+    time.sleep(5)
+
+if status == "completed":
+    for entry in result["results"]:
+        print(entry["strategy"], "| OASis mean:", entry["oasis_score"]["mean"])
+```
+
+</CodeGroup>
+
+**Response (200 OK, completed)**
+
+```json
+{
+  "id": "dddd1111-eeee-2222-ffff-333344445555",
+  "object": "humanization",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:15:28+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 1,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": [
+    {
+      "strategy": "cdr_grafting",
+      "humanized_vh": "EVQLVESGGGLVQPGGSLRLSCAAS...",
+      "humanized_vl": "DIQMTQSPSSLSASVGDRVTITCRASQ...",
+      "oasis_score": {"mean": 0.91, "median": 0.93},
+      "mutations": {"vh": 12, "vl": 8},
+      "liabilities": {"glycosylation": [], "oxidation": ["H100"]}
+    }
+  ]
+}
+```
+
+Each entry in `results` represents one humanization strategy. The pipeline runs all configured strategies in a single job submission.
+
+---
+
+## What's next
+
+Now that you've run your first humanization, you can:
+
+- Submit a **structure prediction** against the humanized variant using `POST /v1/structure-predictions`
+- Run **immunogenicity analysis** with `POST /v1/immunogenicity-analyses`
+- Submit a **batch of humanizations** with `POST /v1/humanizations/batch` (up to 50 at once)
+- Download results as CSV, FASTA, or PDF from the dashboard

@@ -1,0 +1,508 @@
+---
+title: "Therapeutic Candidates — Kallima API Reference"
+description: "Create and manage therapeutic candidates in Kallima. Candidates group variant lineages under a project and are the hub for all pipeline jobs."
+---
+
+A therapeutic candidate represents the engineered molecule you are developing — for example, a humanized anti-HER2 mAb or a bispecific T-cell engager. It sits at the center of the Kallima data model: source antibodies and antigens are linked to it for provenance tracking, and every pipeline job (humanization, structure prediction, immunogenicity scoring, and so on) runs against one of the candidate's **variants**.
+
+When you create a candidate, Kallima automatically creates the baseline variant (`v1`) and its chain rows in the same atomic transaction. The `initial_variant_id` returned in the create response is the ID you pass to all pipeline endpoints — there is no need for a separate "create variant" call before you can start running jobs.
+
+<Note>
+  Registering a candidate does not spend compute credits. Credits are only debited when you submit a pipeline job (humanization, structure prediction, etc.) against a variant.
+</Note>
+
+---
+
+## Create a therapeutic candidate
+
+`POST https://api.kallima.bio/v1/therapeutic-candidates`
+
+Creates a new therapeutic candidate, atomically initializes its baseline variant (`v1`), and inserts the supplied chain rows. If anything in the chain of inserts fails, the candidate row is rolled back, so your database is never left with an orphaned candidate.
+
+Cross-organization references in `source_antibody_ids`, `antigen_ids`, or `initial_chains` return `404` before any data is written.
+
+### Request body
+
+<ParamField body="project_id" type="string" required>
+  UUID of the project this candidate belongs to. Must be owned by your organization.
+</ParamField>
+
+<ParamField body="name" type="string" required>
+  Short human label for the candidate (1–120 characters). Displayed in dashboards and pipeline result exports.
+</ParamField>
+
+<ParamField body="format" type="string" required>
+  Molecular format of the candidate. Accepted values:
+
+  | Value | Description |
+  |-------|-------------|
+  | `mab` | Conventional IgG monoclonal antibody (VH + VL) |
+  | `nanobody` | Single-domain camelid antibody (VHH) |
+  | `scfv` | Single-chain variable fragment |
+  | `fc_fusion` | Fc-fused protein |
+  | `bispecific_kih` | Bispecific knob-in-hole |
+  | `bispecific_crossmab` | Bispecific CrossMAb |
+  | `bispecific_common_lc` | Bispecific with common light chain |
+  | `bite` | Bispecific T-cell engager |
+  | `dart` | Dual-affinity re-targeting antibody |
+  | `dvd_ig` | Dual-variable-domain IgG |
+  | `tandem_scfv` | Tandem scFv |
+  | `trispecific_tandem_scfv` | Trispecific tandem scFv |
+  | `trispecific_igg_scfv` | Trispecific IgG-scFv |
+  | `trispecific_knh_scfv` | Trispecific knob-in-hole scFv |
+</ParamField>
+
+<ParamField body="drug_class" type="string" default="naked_antibody">
+  Therapeutic modality. Accepted values: `naked_antibody`, `adc`, `car`, `radioconjugate`, `t_cell_engager`. Defaults to `naked_antibody`.
+</ParamField>
+
+<ParamField body="format_metadata" type="object" default="{}">
+  Free-form metadata bag. Bispecific formats use this for arm assignments. Leave empty for single-arm formats.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Optional freeform note displayed alongside the candidate in the dashboard.
+</ParamField>
+
+<ParamField body="source_antibody_ids" type="string[]" default="[]">
+  UUIDs of parental source antibodies to link at creation time. Every ID must belong to your organization; cross-org IDs return `404`.
+</ParamField>
+
+<ParamField body="antigen_ids" type="string[]" default="[]">
+  UUIDs of antigens this candidate targets. Every ID must belong to your organization; cross-org IDs return `404`.
+</ParamField>
+
+<ParamField body="initial_chains" type="object[]" required>
+  Chain specifications for the baseline variant (`v1`). At least one chain is required. The API validates sequences and scope-checks all referenced IDs before inserting.
+
+  <Expandable title="chain spec fields">
+    <ParamField body="chain_id" type="string" required>
+      Short label for the chain — for example `H`, `L`, `H1`, `H2`, `scFv`. Normalized to uppercase. Maximum 8 characters.
+    </ParamField>
+    <ParamField body="role" type="string" required>
+      Chain role. One of: `heavy`, `light`, `vhh`, `scfv`, `fc_only`, `peptide_linker`, `targeting_domain`.
+    </ParamField>
+    <ParamField body="variable_sequence" type="string">
+      Amino-acid sequence in single-letter code. Required for `heavy`, `light`, `vhh`, `scfv`, `fc_only`, and `targeting_domain` roles. May be omitted for `peptide_linker`.
+    </ParamField>
+    <ParamField body="constant_region_id" type="string">
+      UUID of a constant-region record from the Kallima library or your organization's custom library. The built-in library (shared across all organizations) is always accessible.
+    </ParamField>
+    <ParamField body="source_antibody_id" type="string">
+      UUID of the source antibody this chain was derived from. Used for lineage tracking.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Response fields
+
+<ResponseField name="id" type="string" required>
+  Opaque therapeutic-candidate identifier (UUID).
+</ResponseField>
+
+<ResponseField name="object" type="string" required>
+  Polymorphic discriminator. Always `"therapeutic_candidate"`.
+</ResponseField>
+
+<ResponseField name="project_id" type="string" required>
+  UUID of the project this candidate belongs to.
+</ResponseField>
+
+<ResponseField name="name" type="string" required>
+  Display name as stored.
+</ResponseField>
+
+<ResponseField name="format" type="string" required>
+  Molecular format (see the request body field for the full list of values).
+</ResponseField>
+
+<ResponseField name="drug_class" type="string" required>
+  Therapeutic modality (`naked_antibody`, `adc`, `car`, `radioconjugate`, `t_cell_engager`).
+</ResponseField>
+
+<ResponseField name="format_metadata" type="object" required>
+  Format-specific metadata bag.
+</ResponseField>
+
+<ResponseField name="description" type="string">
+  Optional freeform note. `null` if not supplied.
+</ResponseField>
+
+<ResponseField name="source_antibody_ids" type="string[]" required>
+  UUIDs of source antibodies linked to this candidate.
+</ResponseField>
+
+<ResponseField name="antigen_ids" type="string[]" required>
+  UUIDs of antigens linked to this candidate.
+</ResponseField>
+
+<ResponseField name="initial_variant_id" type="string" required>
+  UUID of the baseline variant (`v1`) auto-created alongside this candidate. **Pass this ID to all pipeline job endpoints.** This field is only populated on the create response; it is `null` on subsequent GET responses.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the candidate was registered.
+</ResponseField>
+
+<ResponseField name="updated_at" type="string" required>
+  ISO-8601 timestamp (UTC) of the most recent update.
+</ResponseField>
+
+### Example request
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/therapeutic-candidates \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+    "name": "anti-HER2 mab",
+    "format": "mab",
+    "drug_class": "naked_antibody",
+    "description": "Humanized anti-HER2 lead",
+    "source_antibody_ids": ["1111aaaa-2222-3333-4444-5555bbbbcccc"],
+    "antigen_ids": ["a1b2c3d4-e5f6-7890-abcd-ef1234567890"],
+    "initial_chains": [
+      {
+        "chain_id": "H",
+        "role": "heavy",
+        "variable_sequence": "QVQLVESGGGLVQPGGSLRLSCAASGFTFSDYAMSWVRQAPGKGLEWVSAITWSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGTTMVPFDYWGQGTLVTVSS",
+        "source_antibody_id": "1111aaaa-2222-3333-4444-5555bbbbcccc"
+      },
+      {
+        "chain_id": "L",
+        "role": "light",
+        "variable_sequence": "DIQMTQSPSSLSASVGDRVTITCRASQGIRNYLAWYQQKPGKAPKRLIYAASTLQSGVPSRFSGSGSGTDFTLTISSLQPEDVATYYCQRYNRAPYTFGQGTKVEIK",
+        "source_antibody_id": "1111aaaa-2222-3333-4444-5555bbbbcccc"
+      }
+    ]
+  }'
+```
+
+### Example response
+
+```json
+{
+  "id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+  "object": "therapeutic_candidate",
+  "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+  "name": "anti-HER2 mab",
+  "format": "mab",
+  "drug_class": "naked_antibody",
+  "format_metadata": {},
+  "description": "Humanized anti-HER2 lead",
+  "source_antibody_ids": ["1111aaaa-2222-3333-4444-5555bbbbcccc"],
+  "antigen_ids": ["a1b2c3d4-e5f6-7890-abcd-ef1234567890"],
+  "initial_variant_id": "9999eeee-8888-dddd-7777-cccc66665555",
+  "created_at": "2026-04-23T14:15:00+00:00",
+  "updated_at": "2026-04-23T14:15:00+00:00"
+}
+```
+
+<Tip>
+  Save `initial_variant_id` from the create response. That UUID is the value you pass as `variant_id` to humanization, structure prediction, and all other pipeline endpoints. You do not need to make any additional API calls to start submitting jobs.
+</Tip>
+
+---
+
+## List therapeutic candidates
+
+`GET https://api.kallima.bio/v1/therapeutic-candidates`
+
+Returns a cursor-paginated list of therapeutic candidates in a project, sorted newest-first. Each item in the response carries the candidate's linked `source_antibody_ids` and `antigen_ids`, but **not** `initial_variant_id` — that field is only populated on the create response.
+
+### Query parameters
+
+<ParamField query="project_id" type="string" required>
+  UUID of the project to list candidates for. Must belong to your organization; a cross-org ID returns `404`.
+</ParamField>
+
+<ParamField query="limit" type="number" default="50">
+  Number of candidates to return per page. Must be between `1` and `200` inclusive.
+</ParamField>
+
+<ParamField query="after" type="string">
+  Pagination cursor from a previous response's `next_cursor` field.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl "https://api.kallima.bio/v1/therapeutic-candidates?project_id=7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f" \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+### Example response
+
+```json
+{
+  "data": [
+    {
+      "id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+      "object": "therapeutic_candidate",
+      "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+      "name": "anti-HER2 mab",
+      "format": "mab",
+      "drug_class": "naked_antibody",
+      "format_metadata": {},
+      "description": "Humanized anti-HER2 lead",
+      "source_antibody_ids": ["1111aaaa-2222-3333-4444-5555bbbbcccc"],
+      "antigen_ids": ["a1b2c3d4-e5f6-7890-abcd-ef1234567890"],
+      "initial_variant_id": null,
+      "created_at": "2026-04-23T14:15:00+00:00",
+      "updated_at": "2026-04-23T14:15:00+00:00"
+    }
+  ],
+  "has_more": false,
+  "next_cursor": null
+}
+```
+
+---
+
+## Fetch a therapeutic candidate
+
+`GET https://api.kallima.bio/v1/therapeutic-candidates/{id}`
+
+Returns a single candidate with its current junction IDs. Cross-org IDs return `404`.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the therapeutic candidate to fetch.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl https://api.kallima.bio/v1/therapeutic-candidates/c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+### Example response
+
+```json
+{
+  "id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+  "object": "therapeutic_candidate",
+  "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+  "name": "anti-HER2 mab",
+  "format": "mab",
+  "drug_class": "naked_antibody",
+  "format_metadata": {},
+  "description": "Humanized anti-HER2 lead",
+  "source_antibody_ids": ["1111aaaa-2222-3333-4444-5555bbbbcccc"],
+  "antigen_ids": ["a1b2c3d4-e5f6-7890-abcd-ef1234567890"],
+  "initial_variant_id": null,
+  "created_at": "2026-04-23T14:15:00+00:00",
+  "updated_at": "2026-04-23T14:15:00+00:00"
+}
+```
+
+---
+
+## Update a therapeutic candidate
+
+`PATCH https://api.kallima.bio/v1/therapeutic-candidates/{id}`
+
+Partially updates the candidate's mutable metadata. At least one field must be provided; an empty body returns `422`.
+
+<Warning>
+  The `format` and `drug_class` fields are intentionally immutable. Changing either would invalidate existing variant chain specs. To change the format or drug class, delete the candidate and create a new one.
+</Warning>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the therapeutic candidate to update.
+</ParamField>
+
+### Request body
+
+<ParamField body="name" type="string">
+  New display name (1–120 characters).
+</ParamField>
+
+<ParamField body="description" type="string">
+  New freeform note. Pass `null` to clear an existing description.
+</ParamField>
+
+<ParamField body="format_metadata" type="object">
+  Replacement metadata bag. Overwrites the entire existing value.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl -X PATCH https://api.kallima.bio/v1/therapeutic-candidates/c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "anti-HER2 mab (v2)",
+    "description": "Renamed after the humanization round."
+  }'
+```
+
+### Example response
+
+The response is the full candidate envelope reflecting the updated values.
+
+```json
+{
+  "id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+  "object": "therapeutic_candidate",
+  "project_id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+  "name": "anti-HER2 mab (v2)",
+  "format": "mab",
+  "drug_class": "naked_antibody",
+  "format_metadata": {},
+  "description": "Renamed after the humanization round.",
+  "source_antibody_ids": ["1111aaaa-2222-3333-4444-5555bbbbcccc"],
+  "antigen_ids": ["a1b2c3d4-e5f6-7890-abcd-ef1234567890"],
+  "initial_variant_id": null,
+  "created_at": "2026-04-23T14:15:00+00:00",
+  "updated_at": "2026-04-23T15:02:00+00:00"
+}
+```
+
+---
+
+## Delete a therapeutic candidate
+
+`DELETE https://api.kallima.bio/v1/therapeutic-candidates/{id}`
+
+Permanently deletes a candidate and the entire tree beneath it.
+
+<Warning>
+  **Deletion cascades.** Deleting a candidate permanently removes all of its variants, chain rows, submitted pipeline jobs, and emitted results. The linked source antibodies and antigens are **not** deleted — they are project-scoped resources. If you want to preserve pipeline history, archive the candidate at the application layer (rename it, stop submitting new jobs) instead of deleting it.
+</Warning>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the therapeutic candidate to delete.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl -X DELETE https://api.kallima.bio/v1/therapeutic-candidates/c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+A successful delete returns `204 No Content` with an empty body.
+
+---
+
+## Link a source antibody to a candidate
+
+`POST https://api.kallima.bio/v1/therapeutic-candidates/{id}/source-antibodies/{source_antibody_id}`
+
+Attaches a parental source antibody to an existing candidate. Both the candidate and the source antibody must belong to your organization. This endpoint manages the cataloguing relationship; it has no effect on pipeline jobs already running against the candidate's variants.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the therapeutic candidate.
+</ParamField>
+
+<ParamField path="source_antibody_id" type="string" required>
+  UUID of the source antibody to link.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/therapeutic-candidates/c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b/source-antibodies/a1b2c3d4-e5f6-4789-89ab-cdef01234567 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+Returns `204 No Content` on success.
+
+---
+
+## Unlink a source antibody from a candidate
+
+`DELETE https://api.kallima.bio/v1/therapeutic-candidates/{id}/source-antibodies/{source_antibody_id}`
+
+Removes the junction row linking a source antibody to a candidate. This operation is idempotent — unlinking a pair that is not currently linked returns `204` without error. The source antibody record itself is not affected.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the therapeutic candidate.
+</ParamField>
+
+<ParamField path="source_antibody_id" type="string" required>
+  UUID of the source antibody to unlink.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl -X DELETE https://api.kallima.bio/v1/therapeutic-candidates/c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b/source-antibodies/a1b2c3d4-e5f6-4789-89ab-cdef01234567 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+---
+
+## Link an antigen to a candidate
+
+`POST https://api.kallima.bio/v1/therapeutic-candidates/{id}/antigens/{antigen_id}`
+
+Attaches an antigen target to an existing candidate. This is the cataloguing relationship between a candidate and its targets. Pipeline jobs that predict complex structures may reference any antigen in your organization regardless of whether it is linked here.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the therapeutic candidate.
+</ParamField>
+
+<ParamField path="antigen_id" type="string" required>
+  UUID of the antigen to link.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/therapeutic-candidates/c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b/antigens/a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+Returns `204 No Content` on success.
+
+---
+
+## Unlink an antigen from a candidate
+
+`DELETE https://api.kallima.bio/v1/therapeutic-candidates/{id}/antigens/{antigen_id}`
+
+Removes the junction row linking an antigen to a candidate. Idempotent. The antigen record itself is not affected.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the therapeutic candidate.
+</ParamField>
+
+<ParamField path="antigen_id" type="string" required>
+  UUID of the antigen to unlink.
+</ParamField>
+
+### Example request
+
+```bash curl
+curl -X DELETE https://api.kallima.bio/v1/therapeutic-candidates/c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b/antigens/a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `400` | `bad_request` | Request body is structurally invalid. |
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `402` | `payment_required` | Your plan does not permit this write. |
+| `404` | `not_found` | Candidate or referenced resource not found in your organization. |
+| `422` | `unprocessable_entity` | Missing required fields or an empty PATCH body. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |

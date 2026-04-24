@@ -1,0 +1,133 @@
+---
+title: "Data model: how Kallima organizes your work"
+description: "Learn how Kallima structures antibody engineering work across projects, source antibodies, therapeutic candidates, variants, jobs, and results."
+---
+
+Kallima organizes your antibody engineering work as a six-level hierarchy. Each level has a clear responsibility: projects group all your work; source antibodies are the raw sequences you register; therapeutic candidates track individual drug assets; variants capture discrete sequence states; jobs run computational pipelines; and results store the output. Understanding how these resources relate to each other makes it easier to navigate the API and build integrations.
+
+## Resource hierarchy
+
+```
+Projects
+└── Source Antibodies
+    └── Therapeutic Candidates
+        └── Variants
+            └── Variant Chains
+            └── Jobs
+                └── Results
+```
+
+Every resource ID in Kallima is a UUID. Jobs reference `variant_id` directly, not the parent antibody or candidate.
+
+---
+
+## Projects
+
+A project is the top-level organizational unit. Think of it as a folder: it groups all the source antibodies and therapeutic candidates you are working on in a given program or campaign. You create projects from the dashboard or via the API, and all resources you create are scoped to one project.
+
+---
+
+## Source antibodies
+
+A source antibody is a parental antibody sequence you register with Kallima. It is the starting point for all downstream engineering work. You supply the variable-domain amino acid sequences and Kallima stores the metadata.
+
+| Field | Values |
+|---|---|
+| **Molecule type** | `mab`, `nanobody` |
+| **Species** | `mouse`, `rabbit`, `llama`, `human`, `synthetic`, `other` |
+
+For a conventional monoclonal antibody (`mab`) you typically register a heavy-chain variable region (VH) and a light-chain variable region (VL). For a nanobody you register a single VHH domain.
+
+---
+
+## Therapeutic candidates
+
+A therapeutic candidate groups one or more sequence lineages that all descend from the same parental antibody. You can think of it as a named drug asset: it tracks the full evolutionary history of a sequence from its original form through every humanized or engineered variant.
+
+<Note>
+When you create a therapeutic candidate, Kallima automatically creates a **baseline variant** (v1) representing the unmodified parental sequence. The `POST /v1/therapeutic-candidates` response includes an `initial_variant_id` field so you can navigate directly to it without a separate lookup.
+</Note>
+
+---
+
+## Variants
+
+A variant is a specific sequence state of a therapeutic candidate. The baseline variant (created automatically) represents the parent sequence. Each humanization run, or any other sequence-level change, can produce a new variant that branches from the parent.
+
+Variants have an ordered version number (v1, v2, …) and carry all the chain sequences for that state of the molecule.
+
+### Variant chains
+
+Every variant is composed of one or more chains. The `variant_chains` resource stores the amino acid sequence and role of each chain.
+
+| Role | Description |
+|---|---|
+| `heavy` | Heavy-chain variable region (VH) of a conventional antibody |
+| `light` | Light-chain variable region (VL) of a conventional antibody |
+| `vhh` | Single-domain antibody (nanobody) variable region |
+| `scfv` | Single-chain Fv fusion |
+| `fc_only` | Fc region without a variable domain |
+| `targeting_domain` | Non-antibody targeting domain in a bispecific or ADC context |
+
+Most mAb variants have exactly one `heavy` chain and one `light` chain. Nanobodies have exactly one `vhh` chain.
+
+---
+
+## Jobs
+
+A job is a pipeline run executed against a specific variant. You submit a job by posting to the appropriate typed resource endpoint (`/v1/humanizations`, `/v1/structure-predictions`, etc.) and Kallima enqueues it for execution on GPU compute.
+
+The available job types are:
+
+<CardGroup cols={3}>
+  <Card title="Humanization" icon="dna">
+    Reduces immunogenicity by grafting CDRs onto human frameworks. Runs CDR grafting, resurfacing, SDR grafting, and germline strategies in parallel.
+  </Card>
+  <Card title="Structure prediction" icon="cube">
+    Predicts the 3D structure of the antibody Fv region using ImmuneBuilder (ABodyBuilder2 for mAbs, NanoBodyBuilder2 for nanobodies).
+  </Card>
+  <Card title="Stability" icon="shield-check">
+    Analyzes developability and biophysical stability of the variant sequence.
+  </Card>
+  <Card title="Immunogenicity" icon="microscope">
+    Maps MHC-I/II and B-cell epitopes to assess immunogenic liability.
+  </Card>
+  <Card title="Complex (Boltz-2)" icon="atom">
+    Predicts the full antibody-antigen complex structure using Boltz-2.
+  </Card>
+  <Card title="ADC design" icon="pill">
+    Designs antibody-drug conjugate attachment points and linker strategies.
+  </Card>
+</CardGroup>
+
+For the complete job lifecycle, polling pattern, and error handling, see [Jobs](/concepts/jobs).
+
+---
+
+## Results
+
+Results are the output data attached to a completed job. The shape of results is typed per job type: a humanization result contains per-strategy sequences and OASis humanness scores; a structure result contains a signed URL pointing to a PDB file; a stability result contains biophysical metrics; and so on.
+
+Results are only present when `status = completed`. Fetching a job with `status = pending` or `status = running` returns `results: null`.
+
+---
+
+## Putting it all together
+
+<Steps>
+  <Step title="Register a source antibody">
+    `POST /v1/source-antibodies` with your VH/VL (or VHH) sequences, molecule type, and species origin.
+  </Step>
+  <Step title="Create a therapeutic candidate">
+    `POST /v1/therapeutic-candidates` linked to the source antibody. The response includes `initial_variant_id` — the ID of the automatically-created baseline variant.
+  </Step>
+  <Step title="Submit a job against the baseline variant">
+    Use `initial_variant_id` as the `variant_id` when posting to `/v1/humanizations`, `/v1/structure-predictions`, or another typed job endpoint.
+  </Step>
+  <Step title="Poll for completion">
+    `GET /v1/humanizations/{id}` until `status` is `completed` or `failed`. The `results` field populates on success.
+  </Step>
+  <Step title="Save a new variant (optional)">
+    If you want to track a humanized sequence as a new candidate state, save it as a new variant under the same therapeutic candidate.
+  </Step>
+</Steps>

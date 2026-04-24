@@ -1,0 +1,101 @@
+---
+title: "Kallima Python SDK: What It Does and How to Use It"
+description: "The Kallima Python SDK wraps the REST API with a typed synchronous client. Submit jobs, poll for results, batch-process variants, and verify webhooks."
+---
+
+The Kallima Python SDK wraps the `https://api.kallima.bio` REST API in a thin, synchronous client built on [httpx](https://www.python-httpx.org/). It handles authentication, error mapping, cursor-based pagination, and long-poll waiting so you can focus on your pipeline logic rather than HTTP plumbing.
+
+## What the SDK provides
+
+- **`KallimaClient`** — the central entry point. Attach your API key once and make calls through `client.humanizations` and `client.jobs`.
+- **`Humanizations` resource** — submit single and batch humanization jobs, list, fetch, and cancel them.
+- **`Jobs` resource** — fetch any job by ID or pull up to 100 jobs in a single round-trip.
+- **`Job` model** — a lightweight wrapper around the raw API response with typed shorthand properties (`id`, `status`, `results`, `error`) and a `.wait()` method that blocks until the job reaches a terminal state.
+- **Polling helpers** — `wait_for_all` and `iter_batches` for high-throughput batch workflows.
+- **`WebhookVerifier`** — HMAC-SHA-256 signature verification for incoming webhook deliveries.
+- **Typed error classes** — `KallimaError`, `InsufficientCreditsError`, `RateLimitError`, and `NotFoundError` so you can catch specific failure modes.
+
+## Quick start
+
+The most common workflow is: submit a humanization job, then call `.wait()` to block until it completes.
+
+```python
+from kallima import KallimaClient
+
+with KallimaClient("ab_...") as client:
+    job = client.humanizations.submit("var_abc123")
+    job = job.wait(timeout=300.0, poll_interval=5.0)
+
+    if job.status == "completed":
+        print(job.results)
+    else:
+        print("Job failed:", job.error)
+```
+
+Using the client as a context manager (the `with` statement) ensures the underlying HTTP connection is closed when the block exits, even if an exception is raised.
+
+## Error handling
+
+Every non-2xx response raises a subclass of `KallimaError`. Catch the specific types you care about.
+
+```python
+from kallima import (
+    KallimaClient,
+    InsufficientCreditsError,
+    RateLimitError,
+    NotFoundError,
+    KallimaError,
+)
+
+with KallimaClient("ab_...") as client:
+    try:
+        job = client.humanizations.submit("var_abc123")
+        job = job.wait()
+    except InsufficientCreditsError:
+        print("Your plan does not have enough credits.")
+    except RateLimitError as e:
+        retry_in = e.retry_after  # seconds, or None
+        print(f"Rate limited. Retry after {retry_in}s.")
+    except NotFoundError:
+        print("Variant not found.")
+    except KallimaError as e:
+        print(f"API error {e.status_code}: {e}")
+```
+
+## Batch workflow
+
+For large-scale campaigns you can submit and wait on many jobs at once using the polling helpers.
+
+```python
+from kallima import KallimaClient, wait_for_all, iter_batches
+
+variant_ids = ["var_001", "var_002", "var_003"]  # up to thousands
+payloads = [{"variant_id": vid} for vid in variant_ids]
+
+with KallimaClient("ab_...") as client:
+    # Submit all payloads in chunks of 50 and collect raw job dicts
+    jobs = list(iter_batches(client, payloads))
+    job_ids = [j["id"] for j in jobs]
+
+    # Block until every job reaches a terminal state
+    result = wait_for_all(client, job_ids, timeout=600.0)
+
+    print(f"Completed: {len(result.completed)}")
+    print(f"Failed:    {len(result.failed)}")
+    print(f"Missing:   {len(result.missing)}")
+```
+
+<Note>
+`iter_batches` yields raw dictionaries from the API response. If you need `Job` objects with typed attributes and `.wait()`, use `client.humanizations.submit_batch()` instead.
+</Note>
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Installation" icon="download" href="/sdk/installation">
+    Install the package, configure your API key, and learn the available client options.
+  </Card>
+  <Card title="SDK Reference" icon="book" href="/sdk/reference">
+    Full method signatures, parameters, return types, and code examples for every public API.
+  </Card>
+</Columns>

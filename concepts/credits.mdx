@@ -1,0 +1,148 @@
+---
+title: "Credits: how usage is measured and billed"
+description: "Learn how Kallima's credit system works, what each job type costs, how subscription grants and credit packs combine, and what each plan tier unlocks."
+---
+
+Kallima uses a single credit currency across all compute pipelines. Every job type has a fixed credit cost. Your plan includes a monthly credit grant that refreshes each calendar month, and you can supplement it at any time with one-time credit packs. This page explains how credits are earned, spent, and refunded, and covers what each plan tier unlocks.
+
+## How credits work
+
+Your organization holds two independent credit balances:
+
+- **Subscription balance** — credits granted each month by your plan. Rolls over one month (capped at 2× your monthly grant). You cannot accumulate more than two months' worth of subscription credits.
+- **Purchased balance** — credits from credit packs you buy. These never expire and are drawn down only after your subscription credits are exhausted.
+
+When you submit a job, Kallima debits the credit cost from your subscription balance first, then from your purchased balance. If your combined balance is insufficient, the submission is rejected with `402 insufficient_credits`.
+
+<Note>
+Credits are debited at **submission time**, not at completion. If a job fails or you cancel it before it runs, the full credit cost is refunded to your subscription balance automatically. You do not need to request a refund.
+</Note>
+
+---
+
+## Credit costs by job type
+
+| Job type | Credits |
+|---|---|
+| Humanization | 1 |
+| Codon optimization | 2 |
+| Immunogenicity | 2 |
+| Stability | 3 |
+| Structure prediction | 5 |
+| Complex (Boltz-2) | 25 |
+
+Every job envelope includes a `credit_cost` field so you always know exactly what was charged, regardless of when credit costs change in the future.
+
+---
+
+## Insufficient credits
+
+If your organization does not have enough credits to cover a job, the API returns `402 Payment Required` with the error code `insufficient_credits`. The problem+json body includes `credit_cost` and `credit_balance` fields so your application can surface a meaningful message to the user.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/insufficient_credits",
+  "title": "Insufficient credits",
+  "status": 402,
+  "detail": "Structure prediction costs 5 credits; org balance is 3.",
+  "code": "insufficient_credits",
+  "credit_cost": 5,
+  "credit_balance": 3
+}
+```
+
+For batch submissions, the endpoint checks that the total cost (`len(items) × credit_cost`) is covered before enqueuing any jobs. The entire batch is rejected if your balance falls short.
+
+---
+
+## Plan tiers
+
+Each plan unlocks specific job types in addition to its monthly credit grant. You must be on the appropriate plan to submit a job type; attempting to use an unlocked job type on a lower plan returns `402 plan_upgrade_required`.
+
+<CardGroup cols={2}>
+  <Card title="Free" icon="seedling">
+    **$0 / month — 30 credits**
+
+    Try the humanization pipeline end to end, no credit card required. Includes humanization, humanness scoring, and liability detection.
+  </Card>
+  <Card title="Starter" icon="flask-conical">
+    **$200 / month — 600 credits**
+
+    Everything in Free, plus CSV, FASTA, and PDF exports, and batch CSV upload.
+
+    Unlocks: **humanization + exports**
+  </Card>
+  <Card title="Structure" icon="cube">
+    **$300 / month — 2,000 credits**
+
+    Everything in Starter, plus 3D structure prediction and stability analysis.
+
+    Unlocks: **structure prediction, stability**
+  </Card>
+  <Card title="Complete" icon="microscope">
+    **$450 / month — 5,000 credits**
+
+    Everything in Structure, plus immunogenicity mapping and Boltz-2 complex prediction.
+
+    Unlocks: **immunogenicity, complex (Boltz-2)**
+  </Card>
+</CardGroup>
+
+<Card title="Team" icon="users">
+  **$800 / month — 12,000 credits**
+
+  Everything in Complete. Higher monthly credit grant, priority processing queue, and API token access for programmatic workflows at scale.
+
+  Unlocks: **priority processing, higher throughput, API tokens**
+</Card>
+
+<Tip>
+The Structure plan is the most common starting point for teams moving beyond humanization: it adds ImmuneBuilder structure prediction and stability analysis without committing to the full immunogenicity and complex prediction pipelines.
+</Tip>
+
+---
+
+## Credit packs
+
+If you exhaust your monthly grant mid-month, you can purchase a one-time credit pack. Purchased credits stack on top of your subscription balance and never expire. They carry over indefinitely regardless of plan changes.
+
+| Pack | Credits | Price |
+|---|---|---|
+| Starter pack | 500 | $75 |
+| Growth pack | 2,500 | $300 |
+| Scale pack | 10,000 | $1,000 |
+| Enterprise pack | 50,000 | $4,000 |
+
+Purchase a pack from the **Settings → Billing** page in the dashboard.
+
+---
+
+## Checking your balance
+
+You can check your current credit balances in the **Settings → Billing** page of the Kallima dashboard. The page shows your subscription balance, purchased balance, monthly grant, and current plan.
+
+---
+
+## Credit rollover rules
+
+| Credit type | Rollover behavior |
+|---|---|
+| Subscription credits | Roll over one month, capped at 2× monthly grant |
+| Purchased credits | Never expire |
+
+If you are on the Starter plan (600 credits/month) and use none in January, you will carry at most 1,200 credits into February. Any unused amount above that cap is not carried forward. Purchased credits from a credit pack are unaffected by this cap and remain in your purchased balance indefinitely.
+
+---
+
+## Refunds
+
+Credits are refunded in the following situations:
+
+- **Job failed** — the pipeline encountered an error and `status` moved to `failed`. Full cost refunded to your subscription balance automatically.
+- **Job canceled** — you called `POST /v1/{resource}/{id}/cancel` on a `pending` job. Full cost refunded to your subscription balance automatically.
+
+Refunds always go to the subscription balance, regardless of which pool the original debit came from.
+
+<Warning>
+Credits are not refunded for completed jobs, even if the results are not what you expected. If you believe a result is incorrect due to a platform error, contact support.
+</Warning>

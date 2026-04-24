@@ -1,0 +1,333 @@
+---
+title: "Complex Predictions API: Boltz-2 Docking Jobs"
+description: "Submit Boltz-2 antibody–antigen complex predictions. Returns a docked PDB, interface pTM score, and interface residue map via a signed URL valid for one hour."
+---
+
+Complex prediction jobs use Boltz-2 to model the 3D docked structure of your antibody variant bound to a registered antigen target. The result includes a global pTM confidence score, an interface pTM (ipTM) score specifically measuring interface quality, a map of the interface residues on both sides of the binding interface, and a signed download URL for the docked PDB. Jobs are computationally intensive—plan for approximately 20–40 minutes of GPU time per submission. Jobs are asynchronous—submit returns `202 Accepted`, and you poll until terminal.
+
+<Note>
+  Complex prediction costs **25 credits** per submission and requires the **Complete plan** or above. Submitting from a lower plan returns `402 plan_upgrade_required`.
+</Note>
+
+<Warning>
+  `Prefer: wait` is not supported on this endpoint. Complex predictions run for 20–40 minutes; holding a connection open would exceed any reasonable timeout. Always poll using `GET /v1/complex-predictions/{id}`.
+</Warning>
+
+## Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/v1/complex-predictions` | Submit a complex prediction job |
+| `GET` | `/v1/complex-predictions` | List complex predictions for a variant |
+| `GET` | `/v1/complex-predictions/{id}` | Fetch a complex prediction (includes signed PDB URL) |
+| `POST` | `/v1/complex-predictions/{id}/cancel` | Cancel a pending complex prediction |
+
+---
+
+## The complex prediction object
+
+<ResponseField name="id" type="string" required>
+  Opaque complex-prediction identifier (UUID).
+</ResponseField>
+
+<ResponseField name="object" type="string" required>
+  Polymorphic discriminator. Always `complex_prediction`.
+</ResponseField>
+
+<ResponseField name="status" type="string" required>
+  Lifecycle state: `pending` → `running` → `completed` | `failed`. `canceled` is terminal and only reachable via the cancel endpoint on a still-pending job.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the job was submitted.
+</ResponseField>
+
+<ResponseField name="started_at" type="string | null">
+  ISO-8601 timestamp when execution started. `null` while pending.
+</ResponseField>
+
+<ResponseField name="completed_at" type="string | null">
+  ISO-8601 timestamp when the job completed successfully. `null` otherwise.
+</ResponseField>
+
+<ResponseField name="failed_at" type="string | null">
+  ISO-8601 timestamp when the job failed. `null` unless `status=failed`.
+</ResponseField>
+
+<ResponseField name="canceled_at" type="string | null">
+  ISO-8601 timestamp when the job was canceled. `null` unless `status=canceled`.
+</ResponseField>
+
+<ResponseField name="error" type="object | null">
+  Populated only when `status=failed`. Same shape as a `problem+json` error body.
+
+  <Expandable title="error fields">
+    <ResponseField name="type" type="string">Stable URI identifying the error class.</ResponseField>
+    <ResponseField name="title" type="string">Short human summary, e.g. `Job failed`.</ResponseField>
+    <ResponseField name="status" type="integer">HTTP-like status code, e.g. `500`.</ResponseField>
+    <ResponseField name="detail" type="string">Human-readable failure reason from the executor, e.g. `Boltz-2 run exceeded GPU memory budget.`</ResponseField>
+    <ResponseField name="code" type="string">Machine-readable code. Currently always `job_failed`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="credit_cost" type="integer" required>
+  Credits debited at submission. Always `25` for complex predictions.
+</ResponseField>
+
+<ResponseField name="inputs" type="object" required>
+  Echo of the caller's submit body.
+
+  <Expandable title="inputs fields">
+    <ResponseField name="variant_id" type="string">UUID of the variant the job ran against.</ResponseField>
+    <ResponseField name="antigen_id" type="string | null">
+      UUID of the antigen target docked against the variant. `null` when the antigen was deleted after submission — the job record is preserved with `antigen_id` set to `null` (the foreign key is `ON DELETE SET NULL`).
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="results" type="object | null">
+  Complex prediction output. `null` until `status=completed`.
+
+  <Expandable title="results fields">
+    <ResponseField name="model_used" type="string">
+      Predictor that produced the complex. `boltz2` in production; `mock-boltz2` when the executor runs in mock/test mode.
+    </ResponseField>
+    <ResponseField name="confidence_score" type="number | null">
+      Overall pTM score from Boltz-2. Measures global fold confidence. Values above 0.70 indicate high confidence in the overall structure.
+    </ResponseField>
+    <ResponseField name="iptm" type="number | null">
+      Interface pTM — Boltz-2's confidence score specific to the docked interface. Values above 0.75 typically indicate a plausible binding pose. This is the primary metric for evaluating docking quality.
+    </ResponseField>
+    <ResponseField name="per_chain_plddt" type="object | null">
+      Per-chain per-residue pLDDT arrays, keyed by chain letter.
+    </ResponseField>
+    <ResponseField name="interface_residues" type="object | null">
+      Residues at the antibody-antigen interface, grouped by side (`antibody` and `antigen`). Each entry carries chain identifier, residue index, and 3-letter residue name.
+    </ResponseField>
+    <ResponseField name="pdb_url" type="string | null">
+      Short-lived signed URL for downloading the docked complex PDB. Expires 1 hour after the response was generated. **Only present on `GET /v1/complex-predictions/{id}` responses** — list responses omit this field. Refetch the resource to mint a fresh URL.
+    </ResponseField>
+    <ResponseField name="pdb_url_expires_at" type="string | null">
+      ISO-8601 timestamp (UTC) when `pdb_url` expires. After this instant the URL returns 400; refetch the resource to rotate.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## Submit a complex prediction job
+
+`POST /v1/complex-predictions`
+
+Enqueues a Boltz-2 complex prediction run against the specified variant and antigen. Returns `202 Accepted` with `status=pending`. Poll `GET /v1/complex-predictions/{id}` until terminal.
+
+The antigen must be registered in your organization before submission. See `POST /v1/antigens` to register antigen targets.
+
+### Request headers
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer ab_<token>`
+</ParamField>
+
+<ParamField header="Content-Type" type="string" required>
+  `application/json`
+</ParamField>
+
+<ParamField header="Idempotency-Key" type="string">
+  Unique key per logical submission (UUID recommended). Replays with the same key return the cached response without re-enqueuing or re-charging credits.
+</ParamField>
+
+### Request body
+
+<ParamField body="variant_id" type="string" required>
+  UUID of the antibody variant to dock. Must belong to your organization.
+</ParamField>
+
+<ParamField body="antigen_id" type="string" required>
+  UUID of the antigen target to dock against. Must belong to a project in your organization. Unknown or cross-org antigen IDs return `404`.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `202 Accepted` | Job enqueued. Poll for results. |
+| `400 Bad Request` | Malformed body or invalid UUID format. |
+| `401 Unauthorized` | Missing or invalid bearer token. |
+| `402 Payment Required` | Insufficient credits or plan upgrade required (`plan_upgrade_required`). |
+| `404 Not Found` | `variant_id` or `antigen_id` not found or not owned by your org. |
+| `422 Unprocessable Entity` | Validation error or idempotency key mismatch. |
+| `429 Too Many Requests` | Rate limit or monthly write quota exceeded. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/complex-predictions \
+  -H "Authorization: Bearer ab_your_token_here" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000" \
+  -d '{
+    "variant_id": "11112222-3333-4444-5555-666677778888",
+    "antigen_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+  }'
+```
+
+</CodeGroup>
+
+```json Response (202 Accepted)
+{
+  "id": "cccc3333-dddd-4444-eeee-555566667777",
+  "object": "complex_prediction",
+  "status": "pending",
+  "created_at": "2026-04-23T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 25,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888",
+    "antigen_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+  },
+  "results": null
+}
+```
+
+---
+
+## List complex predictions for a variant
+
+`GET /v1/complex-predictions`
+
+Returns a cursor-paginated list of complex prediction jobs for one variant, sorted newest-first. `?variant_id=` is required. Listed envelopes include `status`, `credit_cost`, and `inputs` but **omit** `results` and the signed PDB URL — fetch the individual resource to get full output.
+
+### Query parameters
+
+<ParamField query="variant_id" type="string" required>
+  UUID of the variant to list complex predictions for.
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Number of results per page (default 20, max 100).
+</ParamField>
+
+<ParamField query="cursor" type="string">
+  Pagination cursor returned as `next_cursor` in the previous response.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl "https://api.kallima.bio/v1/complex-predictions?variant_id=11112222-3333-4444-5555-666677778888" \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Fetch a complex prediction
+
+`GET /v1/complex-predictions/{id}`
+
+Fetches a single complex-prediction envelope. When `status=completed`, `results` is populated and a fresh signed `pdb_url` is minted for the docked PDB. Cross-resource scoping is strict: passing a non-complex job UUID returns `404`.
+
+<Tip>
+  The `pdb_url` expires 1 hour after this response was generated. Cache `pdb_url_expires_at` client-side and refetch this endpoint before it expires to rotate the URL without incurring additional cost.
+</Tip>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the complex prediction to fetch.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/complex-predictions/cccc3333-dddd-4444-eeee-555566667777 \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+```json Response (200 OK — completed)
+{
+  "id": "cccc3333-dddd-4444-eeee-555566667777",
+  "object": "complex_prediction",
+  "status": "completed",
+  "created_at": "2026-04-23T14:15:00+00:00",
+  "started_at": "2026-04-23T14:15:05+00:00",
+  "completed_at": "2026-04-23T14:42:10+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 25,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888",
+    "antigen_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+  },
+  "results": {
+    "model_used": "boltz2",
+    "confidence_score": 0.82,
+    "iptm": 0.71,
+    "per_chain_plddt": null,
+    "interface_residues": null,
+    "pdb_url": "https://<project>.supabase.co/storage/v1/object/sign/structures/...?token=...",
+    "pdb_url_expires_at": "2026-04-23T15:42:10+00:00"
+  }
+}
+```
+
+---
+
+## Cancel a pending complex prediction
+
+`POST /v1/complex-predictions/{id}/cancel`
+
+Cancels a complex prediction that has not yet started executing. Returns the updated envelope with `status=canceled`.
+
+**Eligibility.** Only jobs with `status=pending` are cancelable. Submitting against a job that is `running`, `completed`, `failed`, or already `canceled` returns `409 Conflict`.
+
+**Credits.** Canceling a pending job refunds the full 25-credit submission cost to your organization's subscription balance.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the complex prediction to cancel.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `200 OK` | Job canceled; `status=canceled` in the response body. |
+| `404 Not Found` | Complex prediction not found. |
+| `409 Conflict` | Job is not in `pending` state and cannot be canceled. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/complex-predictions/cccc3333-dddd-4444-eeee-555566667777/cancel \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Interpreting confidence scores
+
+Boltz-2 produces two complementary confidence scores:
+
+| Score | What it measures | Threshold |
+|-------|-----------------|-----------|
+| `confidence_score` (pTM) | Global fold confidence across the entire complex | > 0.70 generally reliable |
+| `iptm` | Interface confidence — quality of the predicted binding pose | > 0.75 typically indicates a plausible binding pose |
+
+A high `confidence_score` with a low `iptm` suggests that individual chains are modeled well but the interface geometry is uncertain. The `iptm` score is the primary metric for evaluating docking quality and binding pose plausibility.
+
+<Tip>
+  If `iptm` is below 0.5, treat the predicted interface with caution. Consider running additional humanization or variant optimization before investing in experimental validation.
+</Tip>

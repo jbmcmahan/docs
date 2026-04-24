@@ -1,0 +1,111 @@
+---
+title: "Kallima REST API: Base URL, Auth & Conventions"
+description: "How the Kallima REST API is structured: base URL, bearer token authentication, versioning, content types, idempotency keys, and rate limiting overview."
+---
+
+The Kallima API is a JSON REST API that gives you programmatic access to every pipeline the platform exposes — humanization, structure prediction, stability analysis, immunogenicity analysis, complex prediction, ADC design, codon export, and more. All public endpoints live under a single versioned base URL and follow consistent conventions for authentication, errors, pagination, and idempotency.
+
+## Base URL
+
+Every request targets:
+
+```
+https://api.kallima.bio
+```
+
+All public endpoints are prefixed with `/v1/`. There is no version negotiation header — the version is part of the path.
+
+```
+https://api.kallima.bio/v1/humanizations
+https://api.kallima.bio/v1/variants
+https://api.kallima.bio/v1/jobs
+```
+
+## Authentication
+
+All `/v1/` requests require a bearer API token. Generate tokens in **Settings → API Tokens** in the Kallima dashboard. Tokens are 51-character strings prefixed with `ab_`.
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer ab_<token>` — your Kallima API token.
+</ParamField>
+
+```bash
+curl https://api.kallima.bio/v1/humanizations \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+<Warning>
+  Tokens are shown once at creation time. Store them securely — Kallima stores only a SHA-256 hash and cannot recover a lost token. If a token is compromised, revoke it immediately in the dashboard.
+</Warning>
+
+## Content type
+
+Every request body must be JSON. Every successful response body is JSON.
+
+<ParamField header="Content-Type" type="string" required>
+  `application/json` — required on all requests with a body (POST, PUT, PATCH).
+</ParamField>
+
+Error responses use `application/problem+json` (RFC 9457). See [Error codes and problem details](/api/errors) for the full error shape.
+
+## Rate limiting
+
+The API enforces two independent limits per token:
+
+- **Per-minute rate limit** — applies to all requests (reads and writes). Exceeding it returns `429 rate_limit_exceeded`.
+- **Monthly write quota** — applies only to write requests (POST, PUT, PATCH, DELETE). Exceeding it returns `429 quota_exceeded`.
+
+Every response carries `X-RateLimit-*` and `X-Quota-*` headers so you can track consumption without waiting for a rejection. See [Rate limits and quotas](/api/rate-limits) for the full breakdown and retry guidance.
+
+## Idempotency
+
+Write endpoints (POST, PUT, PATCH, DELETE) on `/v1/` support the `Idempotency-Key` header. Sending the same key with the same request body replays the original response byte-for-byte instead of re-running the handler. This is most important for `POST /v1/humanizations` and other job-submission endpoints that debit credits — a client-side timeout followed by a retry without an idempotency key would submit a duplicate job and double-charge.
+
+<ParamField header="Idempotency-Key" type="string">
+  An opaque string (UUID recommended) scoped to your token. Keys are retained for 24 hours.
+</ParamField>
+
+| Scenario | Outcome |
+|---|---|
+| Same key, same body | `200/201` replay — cached response returned, no handler re-run |
+| Same key, different body | `422 idempotency_mismatch` — use a fresh key per distinct request |
+| Same key, first request still in flight | `409 conflict` — wait for the original to complete and retry |
+
+<Tip>
+  Generate a fresh UUID per logical operation (per job submission, per candidate creation) and persist it client-side before sending. On any network error, retry with the **same key** until you get a non-5xx response.
+</Tip>
+
+## Complete request example
+
+The following example submits a humanization job with all standard headers set:
+
+```bash
+curl -X POST https://api.kallima.bio/v1/humanizations \
+  -H "Authorization: Bearer ab_your_token_here" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000" \
+  -d '{
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  }'
+```
+
+A successful response returns `202 Accepted`:
+
+```json
+{
+  "id": "dddd1111-eeee-2222-ffff-333344445555",
+  "object": "humanization",
+  "status": "pending",
+  "created_at": "2026-04-24T10:00:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 1,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": null
+}
+```

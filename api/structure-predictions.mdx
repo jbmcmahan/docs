@@ -1,0 +1,300 @@
+---
+title: "Structure Predictions API: ImmuneBuilder Jobs"
+description: "Submit ImmuneBuilder structure predictions for antibody variants. Returns a PDB with pLDDT confidence scores via a signed URL valid for one hour."
+---
+
+Structure prediction jobs run ImmuneBuilder to generate a 3D model of your antibody variant. The appropriate model is selected automatically: ABodyBuilder2 for conventional Fv constructs and NanoBodyBuilder2 for nanobodies (VHH). Results include a mean pLDDT confidence score, per-residue pLDDT arrays, CDR-loop geometry, and a signed download URL for the PDB file. Jobs are asynchronous—submit returns `202 Accepted`, and you poll until terminal.
+
+<Note>
+  Structure prediction costs **2 credits** per submission and requires the **Structure plan** or above. Submitting from a lower plan returns `402 plan_upgrade_required`.
+</Note>
+
+<Warning>
+  scFv and Fc-fusion constructs are not supported by the current structure predictors. Submitting these molecule types will result in `status=failed` with a descriptive `error.detail`.
+</Warning>
+
+## Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/v1/structure-predictions` | Submit a structure prediction job |
+| `GET` | `/v1/structure-predictions` | List structure predictions for a variant |
+| `GET` | `/v1/structure-predictions/{id}` | Fetch a structure prediction (includes signed PDB URL) |
+| `POST` | `/v1/structure-predictions/{id}/cancel` | Cancel a pending structure prediction |
+
+---
+
+## The structure prediction object
+
+<ResponseField name="id" type="string" required>
+  Opaque structure-prediction identifier (UUID).
+</ResponseField>
+
+<ResponseField name="object" type="string" required>
+  Polymorphic discriminator. Always `structure_prediction`.
+</ResponseField>
+
+<ResponseField name="status" type="string" required>
+  Lifecycle state: `pending` → `running` → `completed` | `failed`. `canceled` is terminal and only reachable via the cancel endpoint on a still-pending job.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the job was submitted.
+</ResponseField>
+
+<ResponseField name="started_at" type="string | null">
+  ISO-8601 timestamp when execution started. `null` while pending.
+</ResponseField>
+
+<ResponseField name="completed_at" type="string | null">
+  ISO-8601 timestamp when the job completed successfully. `null` otherwise.
+</ResponseField>
+
+<ResponseField name="failed_at" type="string | null">
+  ISO-8601 timestamp when the job failed. `null` unless `status=failed`.
+</ResponseField>
+
+<ResponseField name="canceled_at" type="string | null">
+  ISO-8601 timestamp when the job was canceled. `null` unless `status=canceled`.
+</ResponseField>
+
+<ResponseField name="error" type="object | null">
+  Populated only when `status=failed`. Has the same shape as a `problem+json` response body.
+
+  <Expandable title="error fields">
+    <ResponseField name="type" type="string">Stable URI identifying the error class.</ResponseField>
+    <ResponseField name="title" type="string">Short human summary, e.g. `Job failed`.</ResponseField>
+    <ResponseField name="status" type="integer">HTTP-like status code, e.g. `500`.</ResponseField>
+    <ResponseField name="detail" type="string">Human-readable failure reason from the executor, e.g. `Structure prediction is not supported for scFv constructs.`</ResponseField>
+    <ResponseField name="code" type="string">Machine-readable code. Currently always `job_failed`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="credit_cost" type="integer" required>
+  Credits debited at submission. Always `2` for structure predictions.
+</ResponseField>
+
+<ResponseField name="inputs" type="object" required>
+  Echo of the caller's submit body.
+
+  <Expandable title="inputs fields">
+    <ResponseField name="variant_id" type="string">UUID of the variant the job ran against.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="results" type="object | null">
+  Structure prediction output. `null` until `status=completed`.
+
+  <Expandable title="results fields">
+    <ResponseField name="model_used" type="string">
+      Predictor that produced the model. `ABodyBuilder2` for Fv constructs, `NanoBodyBuilder2` for nanobodies.
+    </ResponseField>
+    <ResponseField name="confidence_score" type="number | null">
+      Mean per-residue pLDDT across the entire predicted structure. Higher values indicate higher confidence; values above 0.70 are generally considered reliable.
+    </ResponseField>
+    <ResponseField name="per_residue_plddt" type="object | null">
+      Per-chain per-residue pLDDT arrays. Keys are chain identifiers.
+    </ResponseField>
+    <ResponseField name="cdr_analysis" type="array | null">
+      CDR-loop geometry and confidence summary. Each entry covers one CDR loop (H1–H3, L1–L3).
+    </ResponseField>
+    <ResponseField name="humanization_result_id" type="string | null">
+      If this structure was automatically run against a humanized variant, the ID of the originating humanization-result row. `null` for user-submitted structure predictions.
+    </ResponseField>
+    <ResponseField name="pdb_url" type="string | null">
+      Short-lived signed URL for downloading the predicted PDB file. Expires 1 hour after the response was generated. **Only present on `GET /v1/structure-predictions/{id}` responses** — list responses omit this field. Refetch the resource to mint a fresh URL.
+    </ResponseField>
+    <ResponseField name="pdb_url_expires_at" type="string | null">
+      ISO-8601 timestamp (UTC) when `pdb_url` expires. After this instant the URL returns 400; refetch the resource to rotate.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## Submit a structure prediction job
+
+`POST /v1/structure-predictions`
+
+Enqueues a structure prediction pipeline run. Returns `202 Accepted` with `status=pending`. Poll `GET /v1/structure-predictions/{id}` until terminal.
+
+### Request headers
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer ab_<token>`
+</ParamField>
+
+<ParamField header="Content-Type" type="string" required>
+  `application/json`
+</ParamField>
+
+<ParamField header="Idempotency-Key" type="string">
+  Unique key per logical submission (UUID recommended). Replays with the same key return the cached response without re-enqueuing or re-charging credits.
+</ParamField>
+
+### Request body
+
+<ParamField body="variant_id" type="string" required>
+  UUID of the variant to predict a structure for. Must belong to your organization. scFv and Fc-fusion constructs are not supported — they return `status=failed` from the executor.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `202 Accepted` | Job enqueued. Poll for results. |
+| `400 Bad Request` | Malformed body or unknown `variant_id` format. |
+| `401 Unauthorized` | Missing or invalid bearer token. |
+| `402 Payment Required` | Insufficient credits or plan upgrade required (`plan_upgrade_required`). |
+| `404 Not Found` | `variant_id` not found or not owned by your org. |
+| `422 Unprocessable Entity` | Validation error or idempotency key mismatch. |
+| `429 Too Many Requests` | Rate limit or monthly write quota exceeded. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/structure-predictions \
+  -H "Authorization: Bearer ab_your_token_here" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+</CodeGroup>
+
+```json Response (202 Accepted)
+{
+  "id": "aaaa1111-bbbb-2222-cccc-333344445555",
+  "object": "structure_prediction",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 2,
+  "inputs": {
+    "variant_id": "11112222-3333-4444-5555-666677778888"
+  },
+  "results": null
+}
+```
+
+---
+
+## List structure predictions for a variant
+
+`GET /v1/structure-predictions`
+
+Returns a cursor-paginated list of structure prediction jobs for one variant, sorted newest-first. `?variant_id=` is required. Listed envelopes include `status`, `credit_cost`, and `inputs` but **omit** `results` — fetch the individual resource to get the full output and signed PDB URL.
+
+### Query parameters
+
+<ParamField query="variant_id" type="string" required>
+  UUID of the variant to list structure predictions for.
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Number of results per page (default 20, max 100).
+</ParamField>
+
+<ParamField query="cursor" type="string">
+  Pagination cursor returned as `next_cursor` in the previous response.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl "https://api.kallima.bio/v1/structure-predictions?variant_id=11112222-3333-4444-5555-666677778888" \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Fetch a structure prediction
+
+`GET /v1/structure-predictions/{id}`
+
+Fetches a single structure-prediction envelope. When `status=completed`, `results` is populated and a fresh signed `pdb_url` is minted for you. Cross-resource scoping is strict: passing a non-structure job UUID returns `404`.
+
+<Tip>
+  The `pdb_url` expires 1 hour after this response was generated. Cache `pdb_url_expires_at` client-side and refetch this endpoint before it expires to rotate the URL without incurring additional cost.
+</Tip>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the structure prediction to fetch.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/structure-predictions/aaaa1111-bbbb-2222-cccc-333344445555 \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+```json Response (200 OK — completed)
+{
+  "id": "aaaa1111-bbbb-2222-cccc-333344445555",
+  "object": "structure_prediction",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:16:10+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 2,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": {
+    "model_used": "ABodyBuilder2",
+    "confidence_score": 0.87,
+    "per_residue_plddt": null,
+    "cdr_analysis": null,
+    "humanization_result_id": null,
+    "pdb_url": "https://<project>.supabase.co/storage/v1/object/sign/structures/...?token=...",
+    "pdb_url_expires_at": "2026-04-22T15:16:10+00:00"
+  }
+}
+```
+
+---
+
+## Cancel a pending structure prediction
+
+`POST /v1/structure-predictions/{id}/cancel`
+
+Cancels a structure prediction that has not yet started executing. Returns the updated envelope with `status=canceled`.
+
+**Eligibility.** Only jobs with `status=pending` are cancelable. Submitting against a job that is `running`, `completed`, `failed`, or already `canceled` returns `409 Conflict`.
+
+**Credits.** Canceling a pending job refunds the full 2-credit submission cost to your organization's subscription balance.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the structure prediction to cancel.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `200 OK` | Job canceled; `status=canceled` in the response body. |
+| `404 Not Found` | Structure prediction not found. |
+| `409 Conflict` | Job is not in `pending` state and cannot be canceled. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/structure-predictions/aaaa1111-bbbb-2222-cccc-333344445555/cancel \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>

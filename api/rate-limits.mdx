@@ -1,0 +1,170 @@
+---
+title: "Kallima API Rate Limits, Quotas & 429 Errors"
+description: "Per-minute rate limits and monthly write quotas for the Kallima API: how limits are tracked, response headers to monitor, and how to handle 429 errors."
+---
+
+The Kallima API enforces two independent controls per API token: a per-minute rate limit that applies to every request, and a monthly write quota that tracks only state-changing operations. The two limits are checked independently — you can hit the per-minute limit without touching your monthly quota, and you can exhaust your monthly quota while still being well under the per-minute ceiling. Both limits are checked before the request reaches your route handler, so a rejection never debits credits or submits a job.
+
+## Limit types
+
+### Per-minute rate limit
+
+Every request to `/v1/` — GET, POST, PUT, PATCH, DELETE — consumes one slot in the per-minute rate bucket. The bucket refills when the current one-minute window expires. The ceiling depends on your plan:
+
+| Plan | Requests per minute |
+|---|---|
+| Team | 60 |
+
+When the bucket is empty, the API returns `429 rate_limit_exceeded`. Check the `Retry-After` header or `retry_after_seconds` in the error body for the exact number of seconds to wait.
+
+### Monthly write quota
+
+Only write requests (POST, PUT, PATCH, DELETE) consume the monthly write quota. GET requests do not touch it — you can poll a long-running job as frequently as you need without draining your monthly budget.
+
+| Plan | Monthly writes |
+|---|---|
+| Team | 25,000 |
+
+The counter resets on the first day of each month at midnight UTC. When the quota is exhausted, the API returns `429 quota_exceeded`. GET requests continue to work normally for the remainder of the month.
+
+<Note>
+  The Idempotency-Key replay path does **not** consume an extra quota slot. A retried request that hits the idempotency cache is returned from cache before the rate-limit middleware runs, so it neither burns rate bucket nor monthly quota.
+</Note>
+
+## Rate limit response headers
+
+Every `/v1/` response — including 429 rejections — carries six headers so you can track consumption in real time without waiting for a rejection:
+
+| Header | Description |
+|---|---|
+| `X-RateLimit-Limit` | Per-minute rate ceiling for your token's plan. |
+| `X-RateLimit-Remaining` | Requests remaining in the current one-minute window. |
+| `X-RateLimit-Reset` | HTTP-date when the current rate window resets. |
+| `X-Quota-Limit` | Monthly write ceiling for your token's plan. |
+| `X-Quota-Remaining` | Writes remaining in the current monthly window. |
+| `X-Quota-Reset` | HTTP-date when the monthly quota resets (always the 1st of the next month, UTC). |
+
+429 responses additionally include:
+
+| Header | Description |
+|---|---|
+| `Retry-After` | Seconds until the first admitted request. |
+
+## Handling 429 errors
+
+### `429 rate_limit_exceeded`
+
+The per-minute bucket is empty. Wait for the window to reset, then retry.
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/rate_limit_exceeded",
+  "title": "Rate limit exceeded",
+  "status": 429,
+  "detail": "Request rate exceeded 60 per minute. Retry after the window resets.",
+  "instance": "/v1/humanizations",
+  "code": "rate_limit_exceeded",
+  "request_id": null
+}
+```
+
+Use the `Retry-After` header (or `retry_after_seconds` in the body once available) as the minimum wait time. Add jitter to avoid synchronized retries when multiple workers share a token.
+
+### `429 quota_exceeded`
+
+The monthly write quota is exhausted. Reads still work. Writes will not be admitted until the quota resets on the first of next month (UTC).
+
+```json
+{
+  "type": "https://docs.kallima.bio/errors/quota_exceeded",
+  "title": "Monthly quota exceeded",
+  "status": 429,
+  "detail": "Monthly write quota of 25000 has been reached. The counter resets on the first of next month (UTC).",
+  "instance": "/v1/humanizations",
+  "code": "quota_exceeded",
+  "request_id": null
+}
+```
+
+<Warning>
+  Do not retry `quota_exceeded` errors in a loop. The quota does not refill mid-month. Retrying immediately wastes rate bucket and will not succeed until the calendar rolls over.
+</Warning>
+
+## Python retry example with exponential backoff
+
+The following example wraps a single API call with retry logic that handles `rate_limit_exceeded` correctly and bails immediately on `quota_exceeded`:
+
+```python
+import time
+import random
+import requests
+
+def call_with_retry(
+    method: str,
+    url: str,
+    *,
+    token: str,
+    max_retries: int = 5,
+    **kwargs,
+) -> requests.Response:
+    """
+    Make an API request, retrying on 429 rate_limit_exceeded with
+    exponential backoff. Raises immediately on quota_exceeded.
+    """
+    headers = kwargs.pop("headers", {})
+    headers["Authorization"] = f"Bearer {token}"
+    headers["Content-Type"] = "application/json"
+
+    for attempt in range(max_retries + 1):
+        response = requests.request(method, url, headers=headers, **kwargs)
+
+        if response.status_code != 429:
+            response.raise_for_status()
+            return response
+
+        body = response.json()
+        code = body.get("code")
+
+        if code == "quota_exceeded":
+            # Monthly quota is exhausted — no point retrying until next month.
+            raise RuntimeError(
+                f"Monthly write quota exceeded. Quota resets at: "
+                f"{response.headers.get('X-Quota-Reset', 'unknown')}"
+            )
+
+        if attempt == max_retries:
+            raise RuntimeError(f"Rate limit exceeded after {max_retries} retries.")
+
+        # Use Retry-After from the header, fall back to exponential backoff.
+        retry_after = int(response.headers.get("Retry-After", 0))
+        backoff = max(retry_after, 2 ** attempt)
+        jitter = random.uniform(0, backoff * 0.1)
+        wait = backoff + jitter
+
+        print(f"Rate limited (attempt {attempt + 1}/{max_retries}). Waiting {wait:.1f}s.")
+        time.sleep(wait)
+
+    # Unreachable, but satisfies type checkers.
+    raise RuntimeError("Retry loop exhausted.")
+
+
+# Usage
+response = call_with_retry(
+    "POST",
+    "https://api.kallima.bio/v1/humanizations",
+    token="ab_your_token_here",
+    json={
+        "variant_id": "11112222-3333-4444-5555-666677778888",
+    },
+)
+job = response.json()
+print(f"Submitted: {job['id']}")
+```
+
+<Tip>
+  Monitor `X-RateLimit-Remaining` and `X-Quota-Remaining` on successful responses to implement proactive throttling before hitting a 429. When `X-RateLimit-Remaining` drops to 0, sleep until `X-RateLimit-Reset` before the next request.
+</Tip>
+
+## Prefer header
+
+The `Prefer` header is used by some REST APIs to request asynchronous processing. In the Kallima API, including a `Prefer` header does **not** bypass rate limits or quota checks. All requests are subject to the same limits regardless of preference hints.

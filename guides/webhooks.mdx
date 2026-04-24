@@ -1,0 +1,341 @@
+---
+title: "Receiving real-time job notifications with webhooks"
+description: "Register a webhook endpoint, verify HMAC-SHA256 signatures, handle job.completed and job.failed events, test delivery, and rotate signing secrets."
+---
+
+Webhooks let your application receive real-time notifications when Kallima pipeline jobs finish, rather than polling `GET /v1/humanizations/{id}` in a loop. When a job reaches a terminal state, Kallima POSTs a signed JSON payload to your registered HTTPS endpoint. You verify the signature, parse the event, and trigger your downstream logic — all without polling.
+
+## Register a webhook endpoint
+
+POST to `/v1/webhooks` with the URL you want to receive events at, the event types to subscribe to, and whether the endpoint should be active.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/webhooks \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://your-app.example.com/webhooks/kallima",
+    "events": ["job.completed", "job.failed"],
+    "enabled": true
+  }'
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/webhooks",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={
+        "url": "https://your-app.example.com/webhooks/kallima",
+        "events": ["job.completed", "job.failed"],
+        "enabled": True,
+    },
+)
+webhook = resp.json()
+print(webhook["id"])
+print(webhook["secret"])  # whsec_... — save this immediately
+```
+
+</CodeGroup>
+
+**Response (201 Created)**
+
+```json
+{
+  "id": "wh-1111aaaa-2222-bbbb-3333-cccc44445555",
+  "object": "webhook",
+  "url": "https://your-app.example.com/webhooks/kallima",
+  "events": ["job.completed", "job.failed"],
+  "enabled": true,
+  "secret": "whsec_abc123def456...",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "updated_at": "2026-04-22T14:15:00+00:00"
+}
+```
+
+<Warning>
+The `secret` field is **only returned once** — at registration time. Store it immediately in a secrets manager or environment variable. It cannot be retrieved again. If you lose it, rotate the secret with `PATCH /v1/webhooks/{id}?rotate_secret=true`.
+</Warning>
+
+## Event types
+
+| Event | When it fires |
+|---|---|
+| `job.completed` | A pipeline job (humanization, structure prediction, stability, immunogenicity, complex prediction) transitions to `status=completed`. |
+| `job.failed` | A pipeline job transitions to `status=failed`. |
+| `webhook.test` | Fired by `POST /v1/webhooks/{id}/test` to verify your endpoint is reachable. |
+
+Subscribe to only the events your application needs. Unsubscribed events are never delivered to your endpoint.
+
+## Verify webhook signatures
+
+Every delivery includes a `Kallima-Signature` header. You must verify this header before processing the event to protect against spoofed or replayed requests.
+
+The signature header format is:
+
+```
+Kallima-Signature: t=<unix-timestamp>,v1=<hex-hmac-sha256>
+```
+
+The signed payload is `<timestamp>.<raw-request-body>` — the timestamp from the header prepended to the raw bytes of the request body, joined by a literal `.`.
+
+### Using the Python SDK verifier
+
+The Kallima Python SDK ships a `WebhookVerifier` class that handles parsing, replay window checking, and HMAC comparison.
+
+```python
+from kallima.webhook import WebhookVerifier, WebhookSignatureError
+import json
+
+verifier = WebhookVerifier(secret="whsec_abc123def456...")
+
+# In your HTTP handler — framework-agnostic example
+def handle_webhook(raw_body: bytes, signature_header: str):
+    try:
+        verifier.verify(
+            payload=raw_body,
+            signature_header=signature_header,
+        )
+    except WebhookSignatureError as e:
+        # Return 400 to signal a bad request
+        return 400, str(e)
+
+    event = json.loads(raw_body)
+    event_type = event.get("type")
+
+    if event_type == "job.completed":
+        job = event["data"]
+        print(f"Job {job['id']} completed — status: {job['status']}")
+    elif event_type == "job.failed":
+        job = event["data"]
+        print(f"Job {job['id']} failed: {job['error']['detail']}")
+
+    return 200, "ok"
+```
+
+Pass the `secret` with the `whsec_` prefix — the verifier strips it internally before computing the HMAC.
+
+### Manual HMAC verification
+
+If you are not using the Python SDK, implement verification manually in any language:
+
+<CodeGroup>
+
+```python Python (manual)
+import hashlib
+import hmac
+import time
+
+def verify_signature(
+    raw_body: bytes,
+    signature_header: str,
+    secret: str,
+    tolerance: int = 300,
+) -> None:
+    # Parse the header
+    parts = dict(kv.split("=", 1) for kv in signature_header.split(","))
+    ts = int(parts["t"])
+    received_sig = parts["v1"]
+
+    # Reject stale requests (replay protection)
+    if abs(int(time.time()) - ts) > tolerance:
+        raise ValueError(f"Timestamp too old: {ts}")
+
+    # Compute expected signature
+    key = secret.removeprefix("whsec_").encode()
+    signed = f"{ts}.".encode() + raw_body
+    expected_sig = hmac.new(key, signed, hashlib.sha256).hexdigest()
+
+    # Compare in constant time
+    if not hmac.compare_digest(expected_sig, received_sig):
+        raise ValueError("Signature mismatch")
+```
+
+```javascript Node.js (manual)
+import crypto from "crypto";
+
+function verifySignature(rawBody, signatureHeader, secret, tolerance = 300) {
+  const parts = Object.fromEntries(
+    signatureHeader.split(",").map((p) => p.split("="))
+  );
+  const ts = parseInt(parts.t, 10);
+  const receivedSig = parts.v1;
+
+  // Reject stale requests
+  if (Math.abs(Date.now() / 1000 - ts) > tolerance) {
+    throw new Error(`Timestamp too old: ${ts}`);
+  }
+
+  // Compute expected signature
+  const key = secret.replace(/^whsec_/, "");
+  const signed = `${ts}.${rawBody}`;
+  const expectedSig = crypto
+    .createHmac("sha256", key)
+    .update(signed)
+    .digest("hex");
+
+  if (!crypto.timingSafeEqual(Buffer.from(expectedSig), Buffer.from(receivedSig))) {
+    throw new Error("Signature mismatch");
+  }
+}
+```
+
+</CodeGroup>
+
+**Key points:**
+
+- Always use `hmac.compare_digest` (or your language's equivalent) for the final comparison to prevent timing attacks.
+- Reject deliveries where `t` is more than **300 seconds** from the current time — this prevents replayed deliveries captured by a network attacker.
+- Verify against the **raw request body bytes** before any JSON parsing.
+
+## Event payload structure
+
+All events share a common envelope:
+
+```json
+{
+  "id": "evt-aabbccdd-1122-3344-5566-7788aabbccdd",
+  "type": "job.completed",
+  "created_at": "2026-04-22T14:15:30+00:00",
+  "data": {
+    "id": "dddd1111-eeee-2222-ffff-333344445555",
+    "object": "humanization",
+    "status": "completed",
+    "credit_cost": 1,
+    "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+    "results": [ ... ]
+  }
+}
+```
+
+The `data` object is the full job envelope — the same shape returned by `GET /v1/humanizations/{id}`. For `job.completed` events the `results` field is populated. For `job.failed` events the `error` field is populated.
+
+## Test your endpoint
+
+Before sending live events, verify that your endpoint is reachable and your signature verification logic works:
+
+<CodeGroup>
+
+```bash curl
+curl -X POST \
+  https://api.kallima.bio/v1/webhooks/wh-1111aaaa-2222-bbbb-3333-cccc44445555/test \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/webhooks/wh-1111aaaa-2222-bbbb-3333-cccc44445555/test",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+delivery = resp.json()
+print(delivery["response_status"])   # HTTP status your endpoint returned
+print(delivery["response_body"])     # Body your endpoint returned
+```
+
+</CodeGroup>
+
+The test fires a `webhook.test` event immediately and returns the delivery record so you can inspect the response your endpoint returned. If `response_status` is not in the 2xx range, check your endpoint logs and verify signature handling.
+
+## View and retry deliveries
+
+Every delivery attempt is logged. You can review past deliveries and manually retry failed ones.
+
+### List deliveries
+
+```bash
+curl "https://api.kallima.bio/v1/webhook_deliveries?webhook_id=wh-1111aaaa-2222-bbbb-3333-cccc44445555" \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+The response is an array of delivery records sorted newest-first. Each record shows:
+
+- `id` — delivery identifier.
+- `event_type` — e.g., `job.completed`.
+- `request_body` — the payload that was sent.
+- `response_status` — the HTTP status your endpoint returned.
+- `response_body` — the body your endpoint returned.
+- `attempt_count` — number of delivery attempts so far.
+- `delivered_at` — timestamp of the most recent attempt.
+
+### Retry a delivery
+
+<CodeGroup>
+
+```bash curl
+curl -X POST \
+  https://api.kallima.bio/v1/webhook_deliveries/del-1234abcd-5678-efgh-9012-ijklmnopqrst/retry \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/webhook_deliveries/del-1234abcd-5678-efgh-9012-ijklmnopqrst/retry",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+delivery = resp.json()
+print(delivery["response_status"])
+```
+
+</CodeGroup>
+
+Retry re-fires the original delivery payload immediately. There is no automatic retry queue — retries are manual one-shot operations. Use this after fixing a transient endpoint issue (e.g., a deployment that was down when the event fired).
+
+## Rotate the signing secret
+
+If your secret is compromised or you want to rotate it as a security precaution, PATCH the webhook with `rotate_secret=true`. The old secret is invalidated immediately and the response body contains the new secret.
+
+<CodeGroup>
+
+```bash curl
+curl -X PATCH \
+  "https://api.kallima.bio/v1/webhooks/wh-1111aaaa-2222-bbbb-3333-cccc44445555?rotate_secret=true" \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.patch(
+    "https://api.kallima.bio/v1/webhooks/wh-1111aaaa-2222-bbbb-3333-cccc44445555",
+    params={"rotate_secret": "true"},
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={},
+)
+webhook = resp.json()
+new_secret = webhook["secret"]  # whsec_... — save immediately
+```
+
+</CodeGroup>
+
+<Warning>
+After rotating, update your endpoint's secret immediately. Any deliveries that arrive between the rotation and the update will fail signature verification because your endpoint will be computing HMACs with the old key.
+</Warning>
+
+You can also use the PATCH endpoint to update the URL, event subscriptions, or enabled state without rotating the secret:
+
+```bash
+curl -X PATCH \
+  "https://api.kallima.bio/v1/webhooks/wh-1111aaaa-2222-bbbb-3333-cccc44445555" \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://new-endpoint.example.com/kallima", "enabled": true}'
+```
+
+## Delete a webhook endpoint
+
+`DELETE /v1/webhooks/{id}` permanently removes the endpoint. Pending deliveries are orphaned and will not be retried.
+
+```bash
+curl -X DELETE \
+  https://api.kallima.bio/v1/webhooks/wh-1111aaaa-2222-bbbb-3333-cccc44445555 \
+  -H "Authorization: Bearer ab_<token>"
+```

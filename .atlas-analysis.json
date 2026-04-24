@@ -1,0 +1,168 @@
+{
+  "projectType": "saas",
+  "projectName": "Kallima",
+  "projectDescription": "Kallima is a self-serve antibody humanization and engineering platform that runs CDR grafting, ML-based humanization, structure prediction, stability analysis, immunogenicity scoring, and antibody-drug conjugate design — delivered through a web dashboard and a REST API.",
+  "theme": "luma",
+  "primaryColor": "#2563EB",
+  "lightColor": "#EFF6FF",
+  "darkColor": "#1E3A8A",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "authentication"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/data-model",
+              "concepts/jobs",
+              "concepts/credits"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/humanization",
+              "guides/structure-prediction",
+              "guides/stability-analysis",
+              "guides/immunogenicity",
+              "guides/adc-design",
+              "guides/webhooks"
+            ]
+          },
+          {
+            "group": "Python SDK",
+            "pages": [
+              "sdk/overview",
+              "sdk/installation",
+              "sdk/reference"
+            ]
+          },
+          {
+            "group": "Help",
+            "pages": [
+              "troubleshooting",
+              "pricing"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api/overview",
+              "api/errors",
+              "api/pagination",
+              "api/rate-limits"
+            ]
+          },
+          {
+            "group": "Resources",
+            "pages": [
+              "api/projects",
+              "api/source-antibodies",
+              "api/therapeutic-candidates",
+              "api/variants"
+            ]
+          },
+          {
+            "group": "Pipeline Jobs",
+            "pages": [
+              "api/humanizations",
+              "api/structure-predictions",
+              "api/stability-analyses",
+              "api/immunogenicity-analyses",
+              "api/complex-predictions",
+              "api/adc-designs"
+            ]
+          },
+          {
+            "group": "Webhooks",
+            "pages": [
+              "api/webhooks",
+              "api/webhook-deliveries"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Antibody humanization via CDR grafting, resurfacing, SDR grafting, and ML-based Sapiens strategies",
+    "OASis humanness scoring benchmarked against the Observed Antibody Space",
+    "Developability liability detection (deamidation, oxidation, glycosylation, aggregation)",
+    "ImmuneBuilder 3D structure prediction with pLDDT confidence scores and PDB download",
+    "Thermostability, solubility, and aggregation-propensity scoring",
+    "MHC-I/II and B-cell epitope immunogenicity analysis with de-immunization suggestions",
+    "Boltz-2 antibody-antigen complex docking",
+    "Antibody-drug conjugate (ADC) linker and payload design with rule-based analysis",
+    "Batch submission of up to 50 jobs in a single API call",
+    "Webhook event delivery with HMAC-SHA256 signing and replay protection",
+    "Python SDK with polling helpers and webhook verification",
+    "Credit-based billing with subscription plans and purchasable top-up packs"
+  ],
+  "publicApiSurface": [
+    "POST /v1/humanizations",
+    "GET /v1/humanizations",
+    "GET /v1/humanizations/{id}",
+    "POST /v1/humanizations/{id}/cancel",
+    "POST /v1/humanizations/batch",
+    "POST /v1/structure-predictions",
+    "GET /v1/structure-predictions",
+    "GET /v1/structure-predictions/{id}",
+    "POST /v1/structure-predictions/{id}/cancel",
+    "POST /v1/stability-analyses",
+    "GET /v1/stability-analyses",
+    "GET /v1/stability-analyses/{id}",
+    "POST /v1/stability-analyses/{id}/cancel",
+    "POST /v1/immunogenicity-analyses",
+    "GET /v1/immunogenicity-analyses",
+    "GET /v1/immunogenicity-analyses/{id}",
+    "POST /v1/immunogenicity-analyses/{id}/cancel",
+    "POST /v1/complex-predictions",
+    "GET /v1/complex-predictions",
+    "GET /v1/complex-predictions/{id}",
+    "POST /v1/complex-predictions/{id}/cancel",
+    "POST /v1/adc-designs",
+    "GET /v1/adc-designs",
+    "GET /v1/adc-designs/{id}",
+    "POST /v1/adc-designs/{id}/analysis",
+    "GET /v1/projects",
+    "POST /v1/source-antibodies",
+    "GET /v1/source-antibodies",
+    "GET /v1/source-antibodies/{id}",
+    "POST /v1/therapeutic-candidates",
+    "GET /v1/therapeutic-candidates",
+    "GET /v1/therapeutic-candidates/{id}",
+    "POST /v1/webhooks",
+    "GET /v1/webhooks",
+    "GET /v1/webhooks/{id}",
+    "PATCH /v1/webhooks/{id}",
+    "DELETE /v1/webhooks/{id}",
+    "POST /v1/webhooks/{id}/test",
+    "GET /v1/webhook_deliveries",
+    "GET /v1/webhook_deliveries/{id}",
+    "POST /v1/webhook_deliveries/{id}/retry",
+    "KallimaClient(api_key)",
+    "client.humanizations.submit(variant_id)",
+    "client.humanizations.submit_batch(items)",
+    "client.humanizations.get(humanization_id)",
+    "client.humanizations.list(variant_id)",
+    "client.humanizations.cancel(humanization_id)",
+    "client.jobs.get(job_id)",
+    "client.jobs.fetch_many(job_ids)",
+    "job.wait(timeout, poll_interval)",
+    "WebhookVerifier(secret).verify(payload, signature_header)"
+  ]
+}

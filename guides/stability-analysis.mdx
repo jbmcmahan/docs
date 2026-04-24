@@ -1,0 +1,205 @@
+---
+title: "Running a stability analysis on an antibody variant"
+description: "Submit a stability analysis job to get thermostability, solubility, aggregation, and developability scores, plus suggested stabilizing mutations."
+---
+
+Stability analysis scores your antibody variant across several developability axes — thermostability, solubility, aggregation propensity, and an overall developability index — and suggests specific point mutations predicted to increase thermal resistance. If you have already run a structure prediction on the same variant, Kallima automatically incorporates that PDB into the analysis for higher-accuracy scoring; otherwise it falls back to sequence-only methods.
+
+## Prerequisites
+
+- An API token with `ab_` prefix. See [Authentication](/authentication).
+- A `variant_id`. Variants are created when you register a therapeutic candidate.
+- Your organization must be on the **Structure plan** or higher. Lower plans receive `402 plan_upgrade_required`.
+
+<Note>
+Stability analysis costs **3 credits** per submission. Running a structure prediction first (5 credits) enables structure-informed scoring but is not required.
+</Note>
+
+## Submit a stability analysis job
+
+POST to `/v1/stability-analyses` with your `variant_id`.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/stability-analyses \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"variant_id": "11112222-3333-4444-5555-666677778888"}'
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/stability-analyses",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={"variant_id": "11112222-3333-4444-5555-666677778888"},
+)
+job = resp.json()
+print(job["id"], job["status"])  # "bbbb2222-..." "pending"
+```
+
+</CodeGroup>
+
+**Response (202 Accepted)**
+
+```json
+{
+  "id": "bbbb2222-cccc-3333-dddd-444455556666",
+  "object": "stability_analysis",
+  "status": "pending",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": null,
+  "completed_at": null,
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 3,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": null
+}
+```
+
+## Poll for results
+
+Poll `GET /v1/stability-analyses/{id}` until `status` is `completed` or `failed`. Jobs typically complete in 30–90 seconds.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/stability-analyses/bbbb2222-cccc-3333-dddd-444455556666 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import time
+import httpx
+
+job_id = "bbbb2222-cccc-3333-dddd-444455556666"
+headers = {"Authorization": "Bearer ab_<token>"}
+
+while True:
+    resp = httpx.get(
+        f"https://api.kallima.bio/v1/stability-analyses/{job_id}",
+        headers=headers,
+    )
+    job = resp.json()
+    if job["status"] in ("completed", "failed", "canceled"):
+        break
+    time.sleep(10)
+
+if job["status"] == "completed":
+    r = job["results"]
+    print(f"Tm={r['melting_temp_predicted']}°C  developability={r['developability_score']}")
+```
+
+</CodeGroup>
+
+**Response (completed)**
+
+```json
+{
+  "id": "bbbb2222-cccc-3333-dddd-444455556666",
+  "object": "stability_analysis",
+  "status": "completed",
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "started_at": "2026-04-22T14:15:02+00:00",
+  "completed_at": "2026-04-22T14:16:42+00:00",
+  "failed_at": null,
+  "canceled_at": null,
+  "error": null,
+  "credit_cost": 3,
+  "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+  "results": {
+    "thermostability_score": 0.82,
+    "solubility_score": 0.71,
+    "aggregation_score": 0.18,
+    "melting_temp_predicted": 72.4,
+    "developability_score": 84,
+    "stabilizing_mutations": [
+      { "position": "VH-49", "from": "S", "to": "A", "ddg": -1.3 },
+      { "position": "VH-78", "from": "V", "to": "L", "ddg": -0.8 }
+    ],
+    "ddg_matrix": null,
+    "model_versions": { "thermomab": "0.3.1" },
+    "structure_result_id": null
+  }
+}
+```
+
+## Understand the result fields
+
+### `thermostability_score`
+
+A composite 0–1 score that combines predicted melting temperature, proline content in CDRs, and framework disulfide bond integrity. Higher values indicate a more thermally stable molecule.
+
+### `solubility_score`
+
+A 0–1 score predicting aqueous solubility at typical antibody formulation concentrations (≥ 1 mg/mL). Values below **0.5** suggest the variant may have solubility challenges during upstream processing or formulation.
+
+### `aggregation_score`
+
+Aggregation propensity on a 0–1 scale, where lower is better. The score captures hydrophobic patch analysis and predicted intermolecular contacts. Values above **0.4** warrant investigation of formulation conditions or sequence engineering.
+
+### `melting_temp_predicted`
+
+Predicted thermal melting temperature in degrees Celsius (°C), derived from sequence-based thermostability models. This is a computational estimate — confirm with DSF or DSC experiments for lead candidates. Most therapeutic antibodies target Tm ≥ 65°C.
+
+### `developability_score`
+
+A composite 0–100 index that combines the thermostability, solubility, and aggregation sub-scores together with a liability scan (deamidation, isomerization, glycosylation sites). Scores above **70** are generally considered developable. Use this as a rank-ordering metric when comparing humanization candidates.
+
+### `stabilizing_mutations`
+
+A list of suggested single-point mutations that the model predicts will increase thermostability. Each entry contains:
+
+- `position` — the chain and Kabat/IMGT position (e.g., `VH-49`).
+- `from` — the original amino acid (single-letter code).
+- `to` — the suggested substitution.
+- `ddg` — predicted change in free energy of unfolding (ΔΔG, kcal/mol). Negative values indicate stabilization.
+
+These are computationally derived suggestions — always test in a cell-free expression or binding assay before advancing mutations.
+
+### `ddg_matrix`
+
+When populated, `ddg_matrix` contains a per-position saturation mutagenesis ΔΔG matrix — the predicted stability impact of every possible amino-acid substitution at every position. This is a large nested object; it is `null` in sequence-only mode and populated when structure-informed scoring is available.
+
+### `model_versions`
+
+A map of predictor names to their version strings (e.g., `{"thermomab": "0.3.1"}`). Record these in your electronic lab notebook to ensure reproducibility.
+
+### `structure_result_id`
+
+When Kallima detects a prior completed structure prediction for the same variant and uses its PDB for structure-informed scoring, `structure_result_id` is set to the ID of that structure-prediction result row. When `null`, the analysis used sequence-only methods.
+
+## Automatic structure detection
+
+You do not need to explicitly link a structure prediction to a stability job. When you submit a stability analysis, Kallima queries for the most recent `completed` structure prediction on the same variant and automatically feeds that PDB into the analysis pipeline. To ensure structure-informed scoring, run `POST /v1/structure-predictions` first and wait for it to complete before submitting the stability job.
+
+<Tip>
+Running stability analysis after structure prediction gives you higher-fidelity `ddg_matrix` values and more accurate `melting_temp_predicted` estimates. For lead candidates, the extra 5 credits for structure prediction is typically worthwhile.
+</Tip>
+
+## Cancel a pending job
+
+<CodeGroup>
+
+```bash curl
+curl -X POST \
+  https://api.kallima.bio/v1/stability-analyses/bbbb2222-cccc-3333-dddd-444455556666/cancel \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import httpx
+
+httpx.post(
+    "https://api.kallima.bio/v1/stability-analyses/bbbb2222-cccc-3333-dddd-444455556666/cancel",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+```
+
+</CodeGroup>
+
+Cancellation is only available while `status=pending`. Credits are fully refunded on a successful cancel.

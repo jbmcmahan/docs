@@ -1,0 +1,216 @@
+---
+title: "Authenticate with the Kallima API"
+description: "Generate a Kallima API token, pass it as a Bearer header on every request, understand plan requirements, revoke tokens, and handle auth errors."
+---
+
+The Kallima API uses long-lived API tokens for programmatic access. Every request to the `/v1/` API surface must carry your token in the `Authorization` header. Tokens are scoped to your organization — any team member on a Team plan account can create and revoke tokens on behalf of the org.
+
+## Token format
+
+Kallima API tokens are 51 characters long and always start with the `ab_` prefix:
+
+```
+ab_{48 hex characters}
+
+Example: ab_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6
+```
+
+Only the SHA-256 hash of your token is stored on Kallima's servers. The raw token value is shown to you exactly once at creation time. If you lose it, you must revoke the old token and create a new one — there is no way to retrieve the original.
+
+<Warning>
+  Store your API token in a secret manager or environment variable. Never commit it to source control or include it in client-side code.
+</Warning>
+
+## Plan requirements
+
+API token creation and use require the **Team plan** ($800/month). On lower plans, the API returns `402 Payment Required` when you try to create a token or make any `/v1/` request.
+
+If your organization's plan is downgraded after a token is created, existing tokens stop working immediately — every request is re-checked against the organization's current plan on each call.
+
+## Creating a token
+
+<Steps>
+  <Step title="Open your dashboard settings">
+    Sign in at [www.kallima.bio](https://www.kallima.bio) and navigate to **Settings → API Tokens**.
+  </Step>
+
+  <Step title="Create a new token">
+    Click **New API token**, enter a descriptive name (for example, `CI pipeline` or `Local dev`), and confirm. Use a name that tells you where the token is used — it appears in your token list and helps you track down tokens to revoke later.
+  </Step>
+
+  <Step title="Copy the token immediately">
+    The full token value (`ab_...`) is displayed once. Copy it now and store it securely. After you close the dialog, Kallima only retains a hash — the raw value cannot be recovered.
+  </Step>
+</Steps>
+
+<Info>
+  Token management (create, list, revoke) always uses your dashboard session, not the token itself. You cannot create or revoke tokens programmatically via the `/v1/` API — use the dashboard at [www.kallima.bio/api-tokens](https://www.kallima.bio/api-tokens).
+</Info>
+
+## Making authenticated requests
+
+Pass your token as a Bearer token in the `Authorization` header on every request.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/projects \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+```python python SDK
+from kallima import KallimaClient
+
+client = KallimaClient(api_key="ab_your_token_here")
+projects = client.get("/v1/projects")
+```
+
+```python python httpx
+import httpx
+
+TOKEN = "ab_your_token_here"
+
+with httpx.Client(
+    base_url="https://api.kallima.bio",
+    headers={"Authorization": f"Bearer {TOKEN}"},
+) as http:
+    response = http.get("/v1/projects")
+    response.raise_for_status()
+    print(response.json())
+```
+
+</CodeGroup>
+
+### Using environment variables
+
+Avoid hardcoding your token. Store it as an environment variable and read it at runtime:
+
+<CodeGroup>
+
+```bash shell
+export KALLIMA_API_KEY="ab_your_token_here"
+
+curl https://api.kallima.bio/v1/projects \
+  -H "Authorization: Bearer $KALLIMA_API_KEY"
+```
+
+```python python
+import os
+from kallima import KallimaClient
+
+client = KallimaClient(api_key=os.environ["KALLIMA_API_KEY"])
+```
+
+</CodeGroup>
+
+## Error reference
+
+The API returns structured `application/problem+json` error bodies. Authentication and plan errors all include a `detail` field with a human-readable explanation.
+
+### 401 Unauthorized — missing or invalid token
+
+Returned when the `Authorization` header is missing, the token does not start with `ab_`, or the token has been revoked.
+
+```json
+{
+  "status": 401,
+  "title": "Unauthorized",
+  "detail": "Invalid or revoked API token."
+}
+```
+
+The response also includes a `WWW-Authenticate: Bearer` header.
+
+**Common causes:**
+
+- No `Authorization` header on the request
+- Token contains a typo or was truncated during copy/paste
+- Token was revoked from the dashboard
+
+### 401 Unauthorized — token requires `ab_` prefix
+
+If you pass a value that does not start with `ab_`, the API returns a more specific error:
+
+```json
+{
+  "status": 401,
+  "title": "Unauthorized",
+  "detail": "API key required. Pass your ab_... token as Authorization: Bearer <token>."
+}
+```
+
+### 402 Payment Required — plan gate
+
+Returned when your organization is not on the Team plan.
+
+```json
+{
+  "status": 402,
+  "title": "Payment Required",
+  "detail": "API access requires the Team plan."
+}
+```
+
+This error can appear even if your token was working before — plan downgrades take effect immediately on the next request.
+
+### 429 Too Many Requests — rate limit exceeded
+
+The API enforces global rate limits per organization. When you hit the limit, requests return `429` until the rate window resets.
+
+```json
+{
+  "status": 429,
+  "code": "rate_limit_exceeded",
+  "title": "Too Many Requests",
+  "detail": "Rate limit exceeded."
+}
+```
+
+The SDK raises a `RateLimitError` with a `retry_after` attribute when the server includes a `retry_after_seconds` value in the response body.
+
+<Tip>
+  Back off and retry with exponential backoff when you receive a `429`. The Python SDK surfaces `retry_after` on the `RateLimitError` exception so you can sleep the right amount before retrying.
+</Tip>
+
+## Revoking a token
+
+Revoked tokens stop working immediately — there is no grace period. If a token is compromised, revoke it first, then create a replacement.
+
+<Steps>
+  <Step title="Open API token settings">
+    Navigate to **Settings → API Tokens** on [www.kallima.bio](https://www.kallima.bio).
+  </Step>
+  <Step title="Revoke the token">
+    Find the token by its name or prefix (the first 12 characters are shown in the list), click the revoke button, and confirm. The token is invalidated immediately.
+  </Step>
+  <Step title="Create a replacement">
+    Create a new token with a new name and update any systems that used the revoked token.
+  </Step>
+</Steps>
+
+## SDK error types
+
+The Python SDK maps API error codes to typed exceptions so you can handle them without inspecting raw HTTP status codes:
+
+| Exception | HTTP status | When raised |
+|---|---|---|
+| `KallimaError` | any | Base class for all SDK errors |
+| `InsufficientCreditsError` | 402 | Plan gate or insufficient credits |
+| `RateLimitError` | 429 | Rate limit exceeded |
+| `NotFoundError` | 404 | Resource not found or cross-org access |
+
+```python
+from kallima import KallimaClient, RateLimitError, InsufficientCreditsError
+import time
+
+client = KallimaClient(api_key="ab_your_token_here")
+
+try:
+    result = client.post("/v1/humanizations", {"variant_id": "..."})
+except InsufficientCreditsError:
+    print("Upgrade to Team plan or purchase a credit pack.")
+except RateLimitError as exc:
+    wait = exc.retry_after or 60
+    print(f"Rate limited — retrying in {wait}s")
+    time.sleep(wait)
+```

@@ -1,0 +1,143 @@
+---
+title: "Cursor Pagination in the Kallima API"
+description: "How to paginate list endpoints in the Kallima API: cursor tokens, query parameters, response envelope, and a complete Python iteration example."
+---
+
+All list endpoints in the Kallima API return results in pages using cursor-based pagination rather than numeric offsets. Cursors encode the exact position in the result set, which means pages are stable under concurrent inserts: a new humanization added while you page through a list will not cause rows to repeat or be skipped. Results are always ordered `created_at DESC, id DESC` — newest first — and that order is fixed across every collection.
+
+## Response envelope
+
+Every list response wraps its data in a consistent envelope:
+
+<ResponseField name="data" type="object[]" required>
+  The current page of results. Length is at most `limit`.
+</ResponseField>
+
+<ResponseField name="has_more" type="boolean" required>
+  `true` if there are additional results beyond this page. `false` means you have reached the end of the collection.
+</ResponseField>
+
+<ResponseField name="next_cursor" type="string | null" required>
+  An opaque cursor string to pass as `?after=` on the next request. `null` when `has_more` is `false`. Do not attempt to parse or construct cursors manually — the encoding may change.
+</ResponseField>
+
+```json
+{
+  "data": [
+    {
+      "id": "dddd1111-eeee-2222-ffff-333344445555",
+      "object": "humanization",
+      "status": "completed",
+      "created_at": "2026-04-24T10:00:00+00:00",
+      "credit_cost": 1,
+      "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+      "results": null
+    },
+    {
+      "id": "aaaa9999-bbbb-8888-cccc-777766665555",
+      "object": "humanization",
+      "status": "pending",
+      "created_at": "2026-04-24T09:55:00+00:00",
+      "credit_cost": 1,
+      "inputs": { "variant_id": "11112222-3333-4444-5555-666677778888" },
+      "results": null
+    }
+  ],
+  "has_more": true,
+  "next_cursor": "eyJjIjoiMjAyNi0wNC0yNFQwOTo1NTowMC4wMDAwMDBaIiwiaSI6IjAxamJ4NnktLi4uIn0"
+}
+```
+
+## Query parameters
+
+<ParamField query="limit" type="number" default="50">
+  Number of results to return per page. Must be between `1` and `200` inclusive. Defaults to `50` when omitted.
+</ParamField>
+
+<ParamField query="after" type="string">
+  Cursor from the previous page's `next_cursor` field. Omit on the first request. Passing a malformed cursor returns `400 invalid_request`.
+</ParamField>
+
+<Note>
+  Most list endpoints also require a `variant_id` query parameter (or similar resource-scoping parameter) to identify which collection you are paging through. Check the individual endpoint reference for required filters.
+</Note>
+
+## Paging through all results
+
+The pattern for fetching every item in a collection is:
+
+1. Make the first request without `?after=`.
+2. If `has_more` is `true`, take the value of `next_cursor` and send it as `?after=` on the next request.
+3. Repeat until `has_more` is `false`.
+
+### curl example
+
+```bash
+# First page
+curl "https://api.kallima.bio/v1/humanizations?variant_id=11112222-3333-4444-5555-666677778888&limit=2" \
+  -H "Authorization: Bearer ab_your_token_here"
+
+# Second page (using next_cursor from the first response)
+curl "https://api.kallima.bio/v1/humanizations?variant_id=11112222-3333-4444-5555-666677778888&limit=2&after=eyJjIjoiMjAyNi0wNC0yNFQwOTo1NTowMC4wMDAwMDBaIiwiaS..." \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+### Python example
+
+The following function collects all humanizations for a variant by following cursors until `has_more` is `false`:
+
+```python
+import requests
+
+def fetch_all_humanizations(variant_id: str, token: str) -> list[dict]:
+    """Return every humanization for a variant, newest first."""
+    url = "https://api.kallima.bio/v1/humanizations"
+    headers = {"Authorization": f"Bearer {token}"}
+    results = []
+    cursor = None
+
+    while True:
+        params = {"variant_id": variant_id, "limit": 100}
+        if cursor:
+            params["after"] = cursor
+
+        response = requests.get(url, headers=headers, params=params)
+        response.raise_for_status()
+        page = response.json()
+
+        results.extend(page["data"])
+
+        if not page["has_more"]:
+            break
+
+        cursor = page["next_cursor"]
+
+    return results
+
+
+humanizations = fetch_all_humanizations(
+    variant_id="11112222-3333-4444-5555-666677778888",
+    token="ab_your_token_here",
+)
+print(f"Fetched {len(humanizations)} humanizations")
+```
+
+<Tip>
+  Use `limit=100` or higher when you know you need the full result set — it reduces the number of round trips proportionally. The maximum is `200`.
+</Tip>
+
+## Python SDK
+
+If you are using the Kallima Python SDK, you do not need to manage cursors manually. List methods return lazy iterators that fetch the next page automatically when exhausted:
+
+```python
+from kallima import KallimaClient
+
+client = KallimaClient(api_key="ab_your_token_here")
+
+# The SDK follows cursors transparently — iterate without tracking next_cursor
+for humanization in client.humanizations.list(variant_id="11112222-3333-4444-5555-666677778888"):
+    print(humanization.id, humanization.status)
+```
+
+The SDK uses the same `limit`/`after` parameters internally and surfaces a single Python iterator — no page-boundary logic required on your end.

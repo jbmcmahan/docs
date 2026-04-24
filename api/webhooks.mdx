@@ -1,0 +1,571 @@
+---
+title: "Webhooks: Register & Manage Event Endpoints"
+description: "Register HTTPS endpoints to receive Kallima job events. Covers secret signing, secret rotation, disabling endpoints, and firing test deliveries."
+---
+
+Webhooks let you receive real-time notifications at your own HTTPS endpoint when events occur in Kallima — for example, when a humanization job completes or fails. You register an endpoint once, and Kallima delivers a signed `POST` request to your URL each time a matching event fires. Every delivery carries a `Kallima-Signature` header so you can verify the request came from Kallima before trusting its contents.
+
+<Warning>
+  The signing secret is returned **only when you register a new endpoint** (or rotate the secret). It is not recoverable after that response. Copy and store it immediately in your secrets manager.
+</Warning>
+
+---
+
+## Register a webhook endpoint
+
+`POST https://api.kallima.bio/v1/webhooks`
+
+Registers a new HTTPS endpoint to receive Kallima events for your organization. The response includes the full `Webhook` object with the `secret` field populated — the only time the raw signing secret is exposed.
+
+### Request body
+
+<ParamField body="url" type="string" required>
+  The HTTPS URL Kallima will `POST` events to. Must use `https://`.
+</ParamField>
+
+<ParamField body="events" type="string[]">
+  List of event types to subscribe to. Pass `null` or omit this field to receive all events. Supported values: `job.completed`, `job.failed`, `webhook.test`.
+</ParamField>
+
+<ParamField body="enabled" type="boolean" default="true">
+  Whether delivery is attempted immediately. Set to `false` to register the endpoint in a paused state.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="id" type="string" required>
+  Opaque webhook identifier (UUID).
+</ResponseField>
+
+<ResponseField name="object" type="string" required>
+  Polymorphic discriminator. Always `webhook`.
+</ResponseField>
+
+<ResponseField name="url" type="string" required>
+  The HTTPS endpoint Kallima delivers events to.
+</ResponseField>
+
+<ResponseField name="events" type="string[]">
+  Subscribed event types. `null` means all events.
+</ResponseField>
+
+<ResponseField name="enabled" type="boolean" required>
+  Whether deliveries are being attempted.
+</ResponseField>
+
+<ResponseField name="secret" type="string">
+  The signing secret in `whsec_` prefixed format. **Present only on creation and after secret rotation.** Store it immediately.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 creation timestamp (UTC).
+</ResponseField>
+
+<ResponseField name="updated_at" type="string" required>
+  ISO-8601 last-updated timestamp (UTC).
+</ResponseField>
+
+### Example
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/webhooks \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://your-service.example.com/webhooks/kallima",
+    "events": ["job.completed", "job.failed"],
+    "enabled": true
+  }'
+```
+
+```python Python
+import requests
+
+response = requests.post(
+    "https://api.kallima.bio/v1/webhooks",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={
+        "url": "https://your-service.example.com/webhooks/kallima",
+        "events": ["job.completed", "job.failed"],
+        "enabled": True,
+    },
+)
+webhook = response.json()
+# Store webhook["secret"] immediately — it won't appear again
+```
+
+</CodeGroup>
+
+```json 201 response
+{
+  "id": "aaaa0001-bbbb-0002-cccc-000300040005",
+  "object": "webhook",
+  "url": "https://your-service.example.com/webhooks/kallima",
+  "events": ["job.completed", "job.failed"],
+  "enabled": true,
+  "secret": "whsec_AbCdEfGhIjKlMnOpQrStUvWx1234567890ABCDEF",
+  "created_at": "2026-04-24T10:00:00+00:00",
+  "updated_at": "2026-04-24T10:00:00+00:00"
+}
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `400` | `bad_request` | The request body is invalid (for example, a non-HTTPS URL). |
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `402` | `payment_required` | Your organization has exceeded its monthly write quota. |
+| `422` | `unprocessable_entity` | Body failed validation. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. Back off and retry. |
+
+---
+
+## List webhook endpoints
+
+`GET https://api.kallima.bio/v1/webhooks`
+
+Returns all registered webhook endpoints for your organization, sorted newest-first. The `secret` field is omitted from list responses.
+
+### Example
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/webhooks \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python
+import requests
+
+response = requests.get(
+    "https://api.kallima.bio/v1/webhooks",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+webhooks = response.json()
+```
+
+</CodeGroup>
+
+```json 200 response
+[
+  {
+    "id": "aaaa0001-bbbb-0002-cccc-000300040005",
+    "object": "webhook",
+    "url": "https://your-service.example.com/webhooks/kallima",
+    "events": ["job.completed", "job.failed"],
+    "enabled": true,
+    "secret": null,
+    "created_at": "2026-04-24T10:00:00+00:00",
+    "updated_at": "2026-04-24T10:00:00+00:00"
+  }
+]
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `422` | `unprocessable_entity` | Request failed validation. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |
+
+---
+
+## Fetch a webhook endpoint
+
+`GET https://api.kallima.bio/v1/webhooks/{id}`
+
+Fetches a single webhook endpoint by ID. The `secret` field is omitted. To obtain a new secret, rotate it via `PATCH`.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The webhook ID (UUID) to fetch.
+</ParamField>
+
+### Example
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python
+import requests
+
+response = requests.get(
+    "https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+webhook = response.json()
+```
+
+</CodeGroup>
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `404` | `not_found` | No webhook with that ID exists in your organization. |
+| `422` | `unprocessable_entity` | The ID is not a valid UUID. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |
+
+---
+
+## Update a webhook endpoint
+
+`PATCH https://api.kallima.bio/v1/webhooks/{id}`
+
+Updates the URL, event filter, or enabled state of an existing endpoint. All body fields are optional — send only the fields you want to change. Pass the query parameter `rotate_secret=true` to issue a new signing secret; the old secret is **immediately invalidated** and the new one appears in the response body.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The webhook ID (UUID) to update.
+</ParamField>
+
+### Query parameters
+
+<ParamField query="rotate_secret" type="boolean" default="false">
+  Issue a new signing secret. The previous secret stops working immediately. The new secret is returned in the response `secret` field — this is the only time you can read it.
+</ParamField>
+
+### Request body
+
+<ParamField body="url" type="string">
+  New HTTPS endpoint URL.
+</ParamField>
+
+<ParamField body="events" type="string[]">
+  Replace the event filter list entirely. Pass `[]` to receive all events.
+</ParamField>
+
+<ParamField body="enabled" type="boolean">
+  Enable or disable delivery for this endpoint.
+</ParamField>
+
+### Example — disable an endpoint
+
+<CodeGroup>
+
+```bash curl
+curl -X PATCH https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005 \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": false}'
+```
+
+```python Python
+import requests
+
+response = requests.patch(
+    "https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={"enabled": False},
+)
+```
+
+</CodeGroup>
+
+### Example — rotate the signing secret
+
+<CodeGroup>
+
+```bash curl
+curl -X PATCH \
+  "https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005?rotate_secret=true" \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+```python Python
+import requests
+
+response = requests.patch(
+    "https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005",
+    headers={"Authorization": "Bearer ab_<token>"},
+    params={"rotate_secret": "true"},
+    json={},
+)
+new_secret = response.json()["secret"]
+# Store new_secret immediately — it won't appear again
+```
+
+</CodeGroup>
+
+```json 200 response (rotation)
+{
+  "id": "aaaa0001-bbbb-0002-cccc-000300040005",
+  "object": "webhook",
+  "url": "https://your-service.example.com/webhooks/kallima",
+  "events": ["job.completed", "job.failed"],
+  "enabled": true,
+  "secret": "whsec_NewSecretValueHere000000000000000000000",
+  "created_at": "2026-04-24T10:00:00+00:00",
+  "updated_at": "2026-04-24T11:30:00+00:00"
+}
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `400` | `bad_request` | The request body is invalid. |
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `402` | `payment_required` | Monthly write quota exceeded. |
+| `404` | `not_found` | No webhook with that ID exists in your organization. |
+| `422` | `unprocessable_entity` | Body or query parameter failed validation. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |
+
+---
+
+## Delete a webhook endpoint
+
+`DELETE https://api.kallima.bio/v1/webhooks/{id}`
+
+Permanently deletes a webhook endpoint. Any deliveries that are in flight at the time of deletion are orphaned and will not be retried.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The webhook ID (UUID) to delete.
+</ParamField>
+
+### Example
+
+<CodeGroup>
+
+```bash curl
+curl -X DELETE https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python
+import requests
+
+requests.delete(
+    "https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+```
+
+</CodeGroup>
+
+A successful deletion returns `204 No Content` with an empty body.
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `404` | `not_found` | No webhook with that ID exists in your organization. |
+| `422` | `unprocessable_entity` | The ID is not a valid UUID. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |
+
+---
+
+## Fire a test event
+
+`POST https://api.kallima.bio/v1/webhooks/{id}/test`
+
+Sends a `webhook.test` event to the registered endpoint immediately and returns the resulting delivery record. Use this to verify that your URL is reachable and that your signature verification code is working before live events start arriving.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The webhook ID (UUID) to test.
+</ParamField>
+
+### Example
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005/test \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python
+import requests
+
+response = requests.post(
+    "https://api.kallima.bio/v1/webhooks/aaaa0001-bbbb-0002-cccc-000300040005/test",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+delivery = response.json()
+print(delivery["response_status"])  # HTTP status your endpoint returned
+```
+
+</CodeGroup>
+
+```json 200 response
+{
+  "id": "ffff0001-eeee-0002-dddd-000300040005",
+  "object": "webhook_delivery",
+  "webhook_id": "aaaa0001-bbbb-0002-cccc-000300040005",
+  "event_id": "evt_01JBAAAA000000000000000000",
+  "event_type": "webhook.test",
+  "request_body": {"type": "webhook.test"},
+  "response_status": 200,
+  "response_body": "",
+  "attempts": 1,
+  "delivered_at": "2026-04-24T10:00:05+00:00",
+  "created_at": "2026-04-24T10:00:05+00:00"
+}
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `402` | `payment_required` | Monthly write quota exceeded. |
+| `404` | `not_found` | No webhook with that ID exists in your organization. |
+| `422` | `unprocessable_entity` | The ID is not a valid UUID. |
+| `429` | `rate_limited` | Per-minute rate limit exceeded. |
+
+---
+
+## Signature verification
+
+Every delivery Kallima sends to your endpoint includes a `Kallima-Signature` header. Verify this header before processing any event payload to confirm the request originated from Kallima and has not been tampered with.
+
+### Header format
+
+```
+Kallima-Signature: t=<unix-timestamp>,v1=<hex-hmac-sha256>
+```
+
+- `t` — Unix timestamp (seconds) of when the delivery was signed.
+- `v1` — Lowercase hex-encoded HMAC-SHA256 of the string `"<timestamp>.<raw-body>"` using your `whsec_`-prefixed secret (with the prefix stripped).
+
+### Replay protection
+
+Reject any delivery where `t` is more than **300 seconds** (5 minutes) in the past or future. This prevents an attacker who captures a valid request from replaying it later.
+
+<Warning>
+  Always verify the signature against the **raw request body bytes**, not a parsed or re-serialized form. Any whitespace or ordering difference will cause the HMAC to mismatch.
+</Warning>
+
+### Verifying with the Python SDK
+
+The `WebhookVerifier` class in the Kallima Python SDK handles parsing, timing checks, and HMAC comparison for you.
+
+```python
+from kallima import WebhookVerifier, WebhookSignatureError
+import json
+
+verifier = WebhookVerifier(secret="whsec_AbCdEfGhIjKlMnOpQrStUvWx1234567890ABCDEF")
+
+# In your HTTP handler (framework-agnostic):
+try:
+    verifier.verify(
+        payload=request.body,                       # raw bytes — do not decode first
+        signature_header=request.headers["Kallima-Signature"],
+    )
+except WebhookSignatureError as e:
+    return 400, str(e)
+
+event = json.loads(request.body)
+print(event["type"])  # e.g. "job.completed"
+```
+
+The verifier raises `WebhookSignatureError` if the header is malformed, the timestamp is outside the 5-minute window, or the HMAC does not match. Return `400` to Kallima in all three cases.
+
+### Manual HMAC verification (any language)
+
+If you are not using the Python SDK, implement verification with these steps:
+
+<Steps>
+  <Step title="Parse the header">
+    Split the `Kallima-Signature` header on `,` and then split each part on `=` (at most once). Extract the integer value of `t` and the hex string from `v1`.
+  </Step>
+  <Step title="Check the timestamp">
+    Reject the request if `abs(current_unix_time - t) > 300`.
+  </Step>
+  <Step title="Compute the expected signature">
+    Concatenate `t`, a literal `.` character, and the raw request body bytes. Compute `HMAC-SHA256` of that value using your secret with the `whsec_` prefix stripped.
+  </Step>
+  <Step title="Compare digests">
+    Use a constant-time comparison (e.g. `hmac.compare_digest` in Python, `crypto.timingSafeEqual` in Node.js) between the expected and received hex strings. Reject if they do not match.
+  </Step>
+</Steps>
+
+<CodeGroup>
+
+```python Python (manual)
+import hashlib
+import hmac
+import time
+
+def verify_kallima_signature(
+    payload: bytes,
+    signature_header: str,
+    secret: str,
+    tolerance: int = 300,
+) -> None:
+    parts = dict(kv.split("=", 1) for kv in signature_header.split(","))
+    ts = int(parts["t"])
+    received_sig = parts["v1"]
+
+    if abs(int(time.time()) - ts) > tolerance:
+        raise ValueError("Timestamp outside replay window.")
+
+    raw_secret = secret.removeprefix("whsec_").encode()
+    signed = f"{ts}.".encode() + payload
+    expected_sig = hmac.new(raw_secret, signed, hashlib.sha256).hexdigest()
+
+    if not hmac.compare_digest(expected_sig, received_sig):
+        raise ValueError("Signature mismatch.")
+```
+
+```javascript Node.js
+const crypto = require("crypto");
+
+function verifyKallimaSignature(payload, signatureHeader, secret, tolerance = 300) {
+  const parts = Object.fromEntries(
+    signatureHeader.split(",").map((kv) => kv.split("=", 2))
+  );
+  const ts = parseInt(parts.t, 10);
+  const receivedSig = parts.v1;
+
+  if (Math.abs(Date.now() / 1000 - ts) > tolerance) {
+    throw new Error("Timestamp outside replay window.");
+  }
+
+  const rawSecret = secret.replace(/^whsec_/, "");
+  const signed = Buffer.concat([Buffer.from(`${ts}.`), Buffer.from(payload)]);
+  const expectedSig = crypto
+    .createHmac("sha256", rawSecret)
+    .update(signed)
+    .digest("hex");
+
+  if (!crypto.timingSafeEqual(Buffer.from(expectedSig), Buffer.from(receivedSig))) {
+    throw new Error("Signature mismatch.");
+  }
+}
+```
+
+</CodeGroup>
+
+---
+
+## Event types
+
+| Event type | Fired when |
+|---|---|
+| `job.completed` | A pipeline job finishes successfully. |
+| `job.failed` | A pipeline job terminates with an error. |
+| `webhook.test` | You call `POST /v1/webhooks/{id}/test`. |
+
+<Tip>
+  To subscribe to only job events, set `events` to `["job.completed", "job.failed"]`. To receive every event including future additions, set `events` to `null` or `[]`.
+</Tip>

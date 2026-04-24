@@ -1,0 +1,301 @@
+---
+title: "Designing and analyzing an antibody-drug conjugate (ADC)"
+description: "Register an ADC design with linker, payload, and conjugation method, run rule-based developability analysis, and browse the built-in payload catalog."
+---
+
+Antibody-drug conjugates (ADCs) combine the targeting precision of an antibody with the cytotoxic potency of a small-molecule payload. Kallima's ADC design module lets you attach a linker–payload combination to a therapeutic candidate, configure the conjugation chemistry, and run a rule-based developability analysis — all without consuming any credits. The analysis evaluates your choices against a curated set of rules covering linker stability, payload tolerances, DAR constraints, and conjugation-site accessibility.
+
+## Prerequisites
+
+- An API token with `ab_` prefix. See [Authentication](/authentication).
+- A `candidate_id`. Therapeutic candidates are created when you register an antibody — retrieve the ID from the dashboard or via `GET /v1/therapeutic-candidates`.
+
+<Note>
+ADC design registration and analysis are **free** — they consume no credits.
+</Note>
+
+## Browse the payload and linker catalog
+
+Before creating a design, retrieve the built-in reference catalog to see accepted payload and linker names along with their properties. The catalog is static server-side data and is the same for all organizations.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/adc-designs/catalogue \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.get(
+    "https://api.kallima.bio/v1/adc-designs/catalogue",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+catalog = resp.json()
+print(list(catalog["payloads"].keys()))   # e.g. ["MMAE", "DXd", "DM1", ...]
+print(list(catalog["linkers"].keys()))    # e.g. ["mc-vc-PAB", "SMCC", ...]
+```
+
+</CodeGroup>
+
+**Response**
+
+```json
+{
+  "payloads": {
+    "MMAE": {
+      "class": "auristatin",
+      "clogp": 4.0,
+      "max_dar": 8,
+      "notes": "Microtubule inhibitor. Most widely used ADC payload."
+    },
+    "DXd": {
+      "class": "topoisomerase_inhibitor",
+      "clogp": 2.4,
+      "max_dar": 8,
+      "notes": "Used in trastuzumab deruxtecan (Enhertu)."
+    }
+  },
+  "linkers": {
+    "mc-vc-PAB": {
+      "type": "cleavable_peptide",
+      "notes": "Cathepsin-B cleavable. Standard for auristatins."
+    },
+    "SMCC": {
+      "type": "non_cleavable_thioether",
+      "notes": "Non-cleavable. Used with DM1 (emtansine)."
+    }
+  }
+}
+```
+
+The catalog names are the recommended values for `linker_name` and `payload_name`, but the API accepts any free-text string — you can register proprietary payloads or novel linkers not yet in the catalog.
+
+## Create an ADC design
+
+POST to `/v1/adc-designs` to register a design under a therapeutic candidate. This stores the configuration as a catalog record; no computation runs at this step.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/adc-designs \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "candidate_id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+    "name": "MMAE + vc",
+    "linker_name": "mc-vc-PAB",
+    "linker_type": "cleavable_peptide",
+    "payload_name": "MMAE",
+    "payload_class": "auristatin",
+    "payload_clogp": 4.0,
+    "conjugation_method": "cysteine_engineered",
+    "conjugation_site": "S239C",
+    "dar_target": 4
+  }'
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.post(
+    "https://api.kallima.bio/v1/adc-designs",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={
+        "candidate_id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+        "name": "MMAE + vc",
+        "linker_name": "mc-vc-PAB",
+        "linker_type": "cleavable_peptide",
+        "payload_name": "MMAE",
+        "payload_class": "auristatin",
+        "payload_clogp": 4.0,
+        "conjugation_method": "cysteine_engineered",
+        "conjugation_site": "S239C",
+        "dar_target": 4,
+    },
+)
+design = resp.json()
+print(design["id"], design["analysis"])  # UUID, null (not yet run)
+```
+
+</CodeGroup>
+
+**Response (201 Created)**
+
+```json
+{
+  "id": "dd11aa22-bb33-cc44-dd55-eeff66778899",
+  "object": "adc_design",
+  "candidate_id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+  "name": "MMAE + vc",
+  "linker_name": "mc-vc-PAB",
+  "linker_smiles": null,
+  "linker_type": "cleavable_peptide",
+  "payload_name": "MMAE",
+  "payload_smiles": null,
+  "payload_class": "auristatin",
+  "payload_clogp": 4.0,
+  "conjugation_method": "cysteine_engineered",
+  "conjugation_site": "S239C",
+  "dar_target": 4,
+  "analysis": null,
+  "notes": null,
+  "created_at": "2026-04-22T14:15:00+00:00",
+  "updated_at": "2026-04-22T14:15:00+00:00"
+}
+```
+
+### Request field reference
+
+| Field | Required | Description |
+|---|---|---|
+| `candidate_id` | Yes | UUID of the therapeutic candidate this design belongs to. |
+| `name` | Yes | Short label for the design (max 120 characters), e.g. `MMAE + vc`. |
+| `linker_name` | Yes | Linker identifier, e.g. `mc-vc-PAB`. Free text; see catalog for common names. |
+| `linker_type` | Yes | Mechanism class: `cleavable_peptide`, `cleavable_disulfide`, `non_cleavable_thioether`, or `non_cleavable_amide`. |
+| `linker_smiles` | No | SMILES string for the linker. Not validated by the API. |
+| `payload_name` | Yes | Payload identifier, e.g. `MMAE`, `DXd`, `DM1`. |
+| `payload_class` | No | Mechanistic class: `auristatin`, `maytansinoid`, `topoisomerase_inhibitor`, `dna_alkylator`, `pyrrolobenzodiazepine`, or `other`. Drives rule-based analysis. |
+| `payload_clogp` | No | Computed log P of the payload. Used to flag aggregation risk from combined hydrophobicity. |
+| `payload_smiles` | No | SMILES string for the payload. |
+| `conjugation_method` | Yes | Attachment chemistry: `lysine_random`, `cysteine_random`, `cysteine_engineered`, `sortase`, `spytag`, or `other`. |
+| `conjugation_site` | No | Residue label for site-specific methods, e.g. `S239C`. |
+| `dar_target` | No | Target drug-to-antibody ratio (1–20). The analysis flags mismatches with payload tolerances. |
+| `notes` | No | Freeform text note displayed alongside the design. |
+
+## Run the developability analysis
+
+Once a design exists, POST to `/v1/adc-designs/{id}/analysis` to run the rule-based evaluation. This is a synchronous call — the result is returned in the response body and also persisted to the design's `analysis` field. Subsequent `GET /v1/adc-designs/{id}` calls surface the cached result without re-running.
+
+<CodeGroup>
+
+```bash curl
+# Sequence-only analysis (no structure required)
+curl -X POST \
+  https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899/analysis \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+
+# Structure-informed analysis (include a completed structure prediction job)
+curl -X POST \
+  https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899/analysis \
+  -H "Authorization: Bearer ab_<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"structure_job_id": "aaaa1111-bbbb-2222-cccc-333344445555"}'
+```
+
+```python Python SDK
+import httpx
+
+# Run analysis (structure-informed)
+resp = httpx.post(
+    "https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899/analysis",
+    headers={"Authorization": "Bearer ab_<token>"},
+    json={"structure_job_id": "aaaa1111-bbbb-2222-cccc-333344445555"},
+)
+analysis = resp.json()
+print(analysis["overall_score"], analysis["flags"])
+```
+
+</CodeGroup>
+
+**Response**
+
+```json
+{
+  "overall_score": 78,
+  "flags": [
+    {
+      "code": "high_clogp",
+      "severity": "warning",
+      "message": "Combined linker+payload cLogP (4.0) may increase aggregation risk at DAR 4."
+    }
+  ],
+  "linker_assessment": {
+    "stability": "high",
+    "cleavage_mechanism": "cathepsin_b",
+    "plasma_stability": "acceptable"
+  },
+  "payload_assessment": {
+    "potency_class": "high",
+    "bystander_effect": "moderate",
+    "mdr_susceptibility": "low"
+  },
+  "conjugation_assessment": {
+    "dar_homogeneity": "high",
+    "site_accessibility": "confirmed",
+    "method_maturity": "clinical"
+  },
+  "dar_assessment": {
+    "target_dar": 4,
+    "feasibility": "achievable",
+    "hydrophobicity_risk": "moderate"
+  }
+}
+```
+
+Pass `structure_job_id` if you have a completed structure prediction for this candidate's variant. The analysis will perform SASA (solvent-accessible surface area) calculations on the conjugation site to confirm whether the residue is accessible for conjugation. Cross-organization `structure_job_id` values return `404`.
+
+## Fetch an existing design
+
+`GET /v1/adc-designs/{id}` returns the design record including the most recently cached analysis.
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.get(
+    "https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899",
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+design = resp.json()
+print(design["analysis"]["overall_score"])
+```
+
+</CodeGroup>
+
+## List designs for a candidate
+
+`GET /v1/adc-designs?candidate_id=<id>` returns all designs under a candidate, newest first, with cursor-based pagination.
+
+<CodeGroup>
+
+```bash curl
+curl "https://api.kallima.bio/v1/adc-designs?candidate_id=c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b" \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```python Python SDK
+import httpx
+
+resp = httpx.get(
+    "https://api.kallima.bio/v1/adc-designs",
+    params={"candidate_id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b"},
+    headers={"Authorization": "Bearer ab_<token>"},
+)
+page = resp.json()
+for d in page["data"]:
+    print(d["name"], d["analysis"]["overall_score"] if d["analysis"] else "not run")
+```
+
+</CodeGroup>
+
+## Delete a design
+
+`DELETE /v1/adc-designs/{id}` permanently removes the design. The parent therapeutic candidate is unaffected.
+
+```bash
+curl -X DELETE \
+  https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899 \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+The endpoint returns `204 No Content` on success.

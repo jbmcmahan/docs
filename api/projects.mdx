@@ -1,0 +1,107 @@
+---
+title: "GET /v1/projects — List Your Kallima Projects"
+description: "List the projects in your Kallima organization. Projects group source antibodies, therapeutic candidates, and all pipeline work under a single container."
+---
+
+Projects are the top-level organizational unit in Kallima. Every source antibody, therapeutic candidate, variant, and pipeline job belongs to exactly one project. You create and manage projects from the [Kallima dashboard](https://app.kallima.bio) — the API exposes a read-only listing endpoint so your code can look up project IDs without hard-coding them.
+
+<Note>
+  Projects can only be created and deleted through the dashboard. The API surface is intentionally read-only for this resource.
+</Note>
+
+---
+
+## List projects
+
+`GET https://api.kallima.bio/v1/projects`
+
+Returns a cursor-paginated list of all projects that belong to your organization, sorted newest-first (`created_at DESC, id DESC`). Use the `next_cursor` value from one response as the `after` parameter of the next call to walk through all pages.
+
+### Query parameters
+
+<ParamField query="limit" type="number" default="50">
+  Number of projects to return per page. Must be between `1` and `200` inclusive. Defaults to `50`.
+</ParamField>
+
+<ParamField query="after" type="string">
+  Opaque pagination cursor returned as `next_cursor` in a previous response. Omit this parameter to start from the first page.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="data" type="object[]" required>
+  Array of project objects on this page.
+  <Expandable title="project fields">
+    <ResponseField name="id" type="string" required>
+      Opaque project identifier (UUID). Pass this value as `project_id` when registering source antibodies or creating therapeutic candidates.
+    </ResponseField>
+    <ResponseField name="name" type="string" required>
+      Human-readable project name as set in the dashboard.
+    </ResponseField>
+    <ResponseField name="org_id" type="string" required>
+      UUID of the organization that owns this project. Always matches the organization scope of the API token you used.
+    </ResponseField>
+    <ResponseField name="created_at" type="string" required>
+      ISO-8601 timestamp (UTC) when the project was created.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="has_more" type="boolean" required>
+  `true` when there are additional pages beyond this one. When `false`, you have reached the last page.
+</ResponseField>
+
+<ResponseField name="next_cursor" type="string">
+  Opaque cursor to pass as `after` on your next request. Present only when `has_more` is `true`.
+</ResponseField>
+
+### Example request
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/projects \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+```bash curl (paginated)
+curl "https://api.kallima.bio/v1/projects?limit=10&after=<next_cursor>" \
+  -H "Authorization: Bearer ab_<token>"
+```
+
+</CodeGroup>
+
+### Example response
+
+```json
+{
+  "data": [
+    {
+      "id": "7b4a3c0f-2e6d-4c7a-9e8f-1d3b5a2c4e6f",
+      "name": "Adalimumab humanization",
+      "org_id": "f8c1e2a3-4b5d-6e7f-8091-a2b3c4d5e6f7",
+      "created_at": "2026-04-21T14:00:00+00:00"
+    },
+    {
+      "id": "3c9d1e5a-7f2b-4a8c-b0d4-2e6f8a1c3b5d",
+      "name": "anti-HER2 ADC program",
+      "org_id": "f8c1e2a3-4b5d-6e7f-8091-a2b3c4d5e6f7",
+      "created_at": "2026-04-18T09:30:00+00:00"
+    }
+  ],
+  "has_more": false,
+  "next_cursor": null
+}
+```
+
+### Error responses
+
+| Status | Code | Description |
+|--------|------|-------------|
+| `401` | `unauthorized` | Missing or invalid `Authorization` header. |
+| `422` | `unprocessable_entity` | `limit` is outside the `[1, 200]` range, or `after` is malformed. |
+| `429` | `rate_limited` | You have exceeded the per-minute rate limit. Back off and retry. |
+
+<Tip>
+  Store the project ID for each program in your configuration or environment variables rather than calling `GET /v1/projects` on every run. The list endpoint is useful for initial setup and for building integrations that let users pick a project dynamically.
+</Tip>

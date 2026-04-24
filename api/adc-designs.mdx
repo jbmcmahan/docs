@@ -1,0 +1,535 @@
+---
+title: "ADC Designs API: Register and Analyze Conjugates"
+description: "Register ADC designs with linker, payload, and conjugation chemistry. Run rule-based developability analysis and browse built-in catalogs."
+---
+
+ADC design records attach linker, payload, and conjugation chemistry specifications to a therapeutic candidate. Unlike other pipeline resources, ADC designs are catalog records—no compute runs at creation time. After registering a design, you can trigger a rule-based developability analysis that scores linker plasma stability, payload aggregation risk, conjugation DAR control, and an overall risk rating. An optional structure prediction job can be provided to include SASA-based conjugation-site accessibility scoring.
+
+<Note>
+  ADC designs and analysis are **free**—no credits are consumed. Plan gates may apply to future catalogue expansions.
+</Note>
+
+## Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/v1/adc-designs` | Register a new ADC design |
+| `GET` | `/v1/adc-designs` | List ADC designs for a candidate |
+| `GET` | `/v1/adc-designs/{id}` | Fetch an ADC design |
+| `DELETE` | `/v1/adc-designs/{id}` | Delete an ADC design |
+| `POST` | `/v1/adc-designs/{id}/analysis` | Run (or re-run) developability analysis |
+| `GET` | `/v1/adc-designs/catalogue` | Fetch the payload and linker reference catalogues |
+
+---
+
+## The ADC design object
+
+<ResponseField name="id" type="string" required>
+  Opaque design identifier (UUID).
+</ResponseField>
+
+<ResponseField name="object" type="string" required>
+  Polymorphic discriminator. Always `adc_design`.
+</ResponseField>
+
+<ResponseField name="candidate_id" type="string" required>
+  UUID of the therapeutic candidate this design belongs to.
+</ResponseField>
+
+<ResponseField name="name" type="string" required>
+  Short human label for the design, e.g. `MMAE + vc`.
+</ResponseField>
+
+<ResponseField name="linker_name" type="string" required>
+  Linker identifier, e.g. `mc-vc-PAB`.
+</ResponseField>
+
+<ResponseField name="linker_smiles" type="string | null">
+  Optional SMILES string for the linker structure.
+</ResponseField>
+
+<ResponseField name="linker_type" type="string" required>
+  Mechanism class. One of: `cleavable_peptide`, `cleavable_disulfide`, `cleavable_ph`, `non_cleavable_thioether`, `non_cleavable_amide`, `self_immolative`, `custom`.
+</ResponseField>
+
+<ResponseField name="payload_name" type="string" required>
+  Payload identifier, e.g. `MMAE`, `DXd`, `DM1`.
+</ResponseField>
+
+<ResponseField name="payload_smiles" type="string | null">
+  Optional SMILES string for the payload structure.
+</ResponseField>
+
+<ResponseField name="payload_class" type="string | null">
+  Mechanistic class of the payload. Drives the rule-based analysis. One of: `maytansinoid`, `auristatin`, `camptothecin_analog`, `calicheamicin`, `pbd_dimer`, `other`.
+</ResponseField>
+
+<ResponseField name="payload_clogp" type="number | null">
+  Computed log P for the payload. Used to flag aggregation risk when linker and payload hydrophobicity combine.
+</ResponseField>
+
+<ResponseField name="conjugation_method" type="string" required>
+  Attachment chemistry. One of: `lysine_native`, `cysteine_native`, `cysteine_engineered`, `sortase`, `spytag`, `other`. Site-specific methods (`cysteine_engineered`, `sortase`, `spytag`) give the tightest DAR control.
+</ResponseField>
+
+<ResponseField name="conjugation_site" type="string | null">
+  Residue label for site-specific conjugation methods, e.g. `S239C`.
+</ResponseField>
+
+<ResponseField name="dar_target" type="integer | null">
+  Target drug-to-antibody ratio (1–20). The analysis flags mismatches with payload tolerances.
+</ResponseField>
+
+<ResponseField name="analysis" type="object | null">
+  Cached analysis result from the most recent `POST /v1/adc-designs/{id}/analysis` call. `null` until the first analysis run. Re-running analysis overwrites this field.
+</ResponseField>
+
+<ResponseField name="notes" type="string | null">
+  Optional freeform note shown alongside the design.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the design was registered.
+</ResponseField>
+
+<ResponseField name="updated_at" type="string" required>
+  ISO-8601 timestamp (UTC) when the design was last modified.
+</ResponseField>
+
+---
+
+## Register a new ADC design
+
+`POST /v1/adc-designs`
+
+Creates a new ADC design record under a therapeutic candidate. No compute runs at creation time. Cross-org `candidate_id` values return `404` without leaking whether the resource exists.
+
+### Request headers
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer ab_<token>`
+</ParamField>
+
+<ParamField header="Content-Type" type="string" required>
+  `application/json`
+</ParamField>
+
+<ParamField header="Idempotency-Key" type="string">
+  Unique key per logical creation (UUID recommended). Replays return the cached response.
+</ParamField>
+
+### Request body
+
+<ParamField body="candidate_id" type="string" required>
+  UUID of the therapeutic candidate this design attaches to. Must be owned by your org.
+</ParamField>
+
+<ParamField body="name" type="string" required>
+  Short human label (1–120 characters), e.g. `MMAE + vc`.
+</ParamField>
+
+<ParamField body="linker_name" type="string" required>
+  Linker identifier (1–80 characters). Free text — see `GET /v1/adc-designs/catalogue` for named linkers, but any string is accepted.
+</ParamField>
+
+<ParamField body="linker_type" type="string" required>
+  Linker mechanism class. Must be one of: `cleavable_peptide`, `cleavable_disulfide`, `cleavable_ph`, `non_cleavable_thioether`, `non_cleavable_amide`, `self_immolative`, `custom`.
+</ParamField>
+
+<ParamField body="payload_name" type="string" required>
+  Payload identifier (1–80 characters), e.g. `MMAE`.
+</ParamField>
+
+<ParamField body="conjugation_method" type="string" required>
+  Attachment chemistry. Must be one of: `lysine_native`, `cysteine_native`, `cysteine_engineered`, `sortase`, `spytag`, `other`.
+</ParamField>
+
+<ParamField body="linker_smiles" type="string">
+  Optional SMILES string for the linker.
+</ParamField>
+
+<ParamField body="payload_smiles" type="string">
+  Optional SMILES string for the payload.
+</ParamField>
+
+<ParamField body="payload_class" type="string">
+  Mechanistic class. One of: `maytansinoid`, `auristatin`, `camptothecin_analog`, `calicheamicin`, `pbd_dimer`, `other`. Recommended — drives the rule-based analysis.
+</ParamField>
+
+<ParamField body="payload_clogp" type="number">
+  Computed log P for the payload. Recommended — used to flag aggregation risk.
+</ParamField>
+
+<ParamField body="conjugation_site" type="string">
+  Residue label for site-specific methods, e.g. `S239C`.
+</ParamField>
+
+<ParamField body="dar_target" type="integer">
+  Target drug-to-antibody ratio (1–20).
+</ParamField>
+
+<ParamField body="notes" type="string">
+  Optional freeform note.
+</ParamField>
+
+### Responses
+
+| Status | Meaning |
+|--------|---------|
+| `201 Created` | Design registered. |
+| `400 Bad Request` | Malformed body or validation failure. |
+| `401 Unauthorized` | Missing or invalid bearer token. |
+| `404 Not Found` | `candidate_id` not found or not owned by your org. |
+| `422 Unprocessable Entity` | Validation error. |
+| `429 Too Many Requests` | Rate limit or monthly write quota exceeded. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST https://api.kallima.bio/v1/adc-designs \
+  -H "Authorization: Bearer ab_your_token_here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "candidate_id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+    "name": "MMAE + vc",
+    "linker_name": "mc-vc-PAB",
+    "linker_type": "cleavable_peptide",
+    "payload_name": "MMAE",
+    "payload_class": "auristatin",
+    "payload_clogp": 4.0,
+    "conjugation_method": "cysteine_engineered",
+    "conjugation_site": "S239C",
+    "dar_target": 4
+  }'
+```
+
+</CodeGroup>
+
+```json Response (201 Created)
+{
+  "id": "dd11aa22-bb33-cc44-dd55-eeff66778899",
+  "object": "adc_design",
+  "candidate_id": "c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b",
+  "name": "MMAE + vc",
+  "linker_name": "mc-vc-PAB",
+  "linker_smiles": null,
+  "linker_type": "cleavable_peptide",
+  "payload_name": "MMAE",
+  "payload_smiles": null,
+  "payload_class": "auristatin",
+  "payload_clogp": 4.0,
+  "conjugation_method": "cysteine_engineered",
+  "conjugation_site": "S239C",
+  "dar_target": 4,
+  "analysis": null,
+  "notes": null,
+  "created_at": "2026-04-24T10:00:00+00:00",
+  "updated_at": "2026-04-24T10:00:00+00:00"
+}
+```
+
+---
+
+## List ADC designs for a candidate
+
+`GET /v1/adc-designs`
+
+Returns a cursor-paginated list of ADC designs under one therapeutic candidate, sorted newest-first. `?candidate_id=` is required. Cross-org candidate IDs return `404`.
+
+### Query parameters
+
+<ParamField query="candidate_id" type="string" required>
+  UUID of the therapeutic candidate to list designs for.
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Number of results per page (default 20, max 100).
+</ParamField>
+
+<ParamField query="cursor" type="string">
+  Pagination cursor returned as `next_cursor` in the previous response.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl "https://api.kallima.bio/v1/adc-designs?candidate_id=c0f5e4b1-a7d2-4e0b-9f8c-1b2d3e4f5a6b" \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Fetch an ADC design
+
+`GET /v1/adc-designs/{id}`
+
+Fetches a single ADC design. The `analysis` field contains the most recently persisted analysis result from `POST /v1/adc-designs/{id}/analysis`, or `null` until the first run. Cross-org IDs return `404`.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the ADC design to fetch.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899 \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Delete an ADC design
+
+`DELETE /v1/adc-designs/{id}`
+
+Permanently deletes an ADC design. The parent therapeutic candidate is not affected. Returns `204 No Content` on success.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the ADC design to delete.
+</ParamField>
+
+<CodeGroup>
+
+```bash curl
+curl -X DELETE https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899 \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+---
+
+## Run developability analysis
+
+`POST /v1/adc-designs/{id}/analysis`
+
+Computes rule-based ADC developability analysis and persists the result to the design record. The response body returns the analysis result directly; subsequent `GET /v1/adc-designs/{id}` calls surface the same data from the cached `analysis` field without re-running.
+
+Pass `structure_job_id` to include SASA-based conjugation-site accessibility scoring from a prior structure prediction PDB. Omit it to run the faster sequence-only rules. A cross-org `structure_job_id` returns `404` before any storage access — the service-role client cannot be used to access another tenant's PDB.
+
+The analysis is deterministic given the design record and optional PDB. Re-submitting with the same `Idempotency-Key` returns the cached response.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  UUID of the ADC design to analyze.
+</ParamField>
+
+### Request body
+
+<ParamField body="structure_job_id" type="string">
+  Optional UUID of a completed structure prediction job whose PDB should be loaded for conjugation-site SASA analysis. Must belong to your org. Omit to run sequence-only rule-based analysis.
+</ParamField>
+
+### Analysis result object
+
+<ResponseField name="linker" type="object" required>
+  Linker assessment.
+
+  <Expandable title="linker fields">
+    <ResponseField name="linker_name" type="string">Name of the linker assessed.</ResponseField>
+    <ResponseField name="linker_type" type="string">Mechanism class of the linker.</ResponseField>
+    <ResponseField name="cleavable" type="boolean">Whether the linker is cleavable.</ResponseField>
+    <ResponseField name="release_trigger" type="string">What triggers payload release (e.g. `cathepsin B`, `low pH`).</ResponseField>
+    <ResponseField name="plasma_stability" type="string">Predicted plasma stability rating.</ResponseField>
+    <ResponseField name="bystander_effect" type="boolean">Whether a bystander killing effect is expected.</ResponseField>
+    <ResponseField name="risk" type="string">Overall linker risk rating: `low`, `medium`, or `high`.</ResponseField>
+    <ResponseField name="warnings" type="array">List of warning strings for this linker.</ResponseField>
+    <ResponseField name="notes" type="string">Free-text notes from the rule engine.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="payload" type="object" required>
+  Payload assessment.
+
+  <Expandable title="payload fields">
+    <ResponseField name="payload_name" type="string">Name of the payload assessed.</ResponseField>
+    <ResponseField name="payload_class" type="string">Mechanistic class.</ResponseField>
+    <ResponseField name="mechanism" type="string">Mechanism of action description.</ResponseField>
+    <ResponseField name="clogp" type="number | null">Computed log P used in aggregation risk assessment.</ResponseField>
+    <ResponseField name="aggregation_risk" type="string">Predicted aggregation risk: `low`, `medium`, or `high`.</ResponseField>
+    <ResponseField name="max_dar_tolerated" type="integer | null">Maximum DAR before payload hydrophobicity drives aggregation.</ResponseField>
+    <ResponseField name="notes" type="string">Free-text notes from the rule engine.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="conjugation" type="object" required>
+  Conjugation method assessment.
+
+  <Expandable title="conjugation fields">
+    <ResponseField name="method" type="string">Conjugation method assessed.</ResponseField>
+    <ResponseField name="dar_control" type="string">Qualitative DAR control rating, e.g. `tight`, `moderate`, `heterogeneous`.</ResponseField>
+    <ResponseField name="expected_dar" type="string">Expected DAR range or value for this method.</ResponseField>
+    <ResponseField name="site_heterogeneity" type="string">Predicted site heterogeneity level.</ResponseField>
+    <ResponseField name="stability" type="string">Conjugation stability under physiological conditions.</ResponseField>
+    <ResponseField name="notes" type="string">Free-text notes from the rule engine.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="overall_risk" type="string" required>
+  Overall developability risk rating combining linker, payload, and conjugation assessments. One of `low`, `medium`, `high`.
+</ResponseField>
+
+<ResponseField name="dar_mismatch_warning" type="string | null">
+  Warning string when the requested `dar_target` exceeds the payload's `max_dar_tolerated`. `null` when no mismatch is detected.
+</ResponseField>
+
+<ResponseField name="conjugation_sites" type="array | null">
+  Per-residue SASA analysis from the structure PDB. `null` when no `structure_job_id` was provided. Each entry covers one candidate conjugation site.
+
+  <Expandable title="conjugation site fields">
+    <ResponseField name="residue" type="string">Residue label (e.g. `S239C`).</ResponseField>
+    <ResponseField name="chain" type="string">Chain identifier.</ResponseField>
+    <ResponseField name="position" type="integer">Residue sequence position.</ResponseField>
+    <ResponseField name="residue_type" type="string">Three-letter amino acid code.</ResponseField>
+    <ResponseField name="relative_sasa" type="number">Relative solvent-accessible surface area (0–1). Values above 0.25 are generally considered accessible.</ResponseField>
+    <ResponseField name="accessible" type="boolean">Whether the site is predicted to be accessible for conjugation.</ResponseField>
+    <ResponseField name="note" type="string">Free-text note from the SASA analysis.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="summary" type="string" required>
+  Human-readable summary of the overall analysis result.
+</ResponseField>
+
+<CodeGroup>
+
+```bash curl (sequence-only)
+curl -X POST https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899/analysis \
+  -H "Authorization: Bearer ab_your_token_here" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+```bash curl (with structure PDB)
+curl -X POST https://api.kallima.bio/v1/adc-designs/dd11aa22-bb33-cc44-dd55-eeff66778899/analysis \
+  -H "Authorization: Bearer ab_your_token_here" \
+  -H "Content-Type: application/json" \
+  -d '{"structure_job_id": "aaaa1111-bbbb-2222-cccc-333344445555"}'
+```
+
+</CodeGroup>
+
+```json Response (200 OK)
+{
+  "linker": {
+    "linker_name": "mc-vc-PAB",
+    "linker_type": "cleavable_peptide",
+    "cleavable": true,
+    "release_trigger": "cathepsin B",
+    "plasma_stability": "high",
+    "bystander_effect": true,
+    "risk": "low",
+    "warnings": [],
+    "notes": "mc-vc-PAB is a well-characterized, clinically validated linker."
+  },
+  "payload": {
+    "payload_name": "MMAE",
+    "payload_class": "auristatin",
+    "mechanism": "Tubulin polymerization inhibitor",
+    "clogp": 4.0,
+    "aggregation_risk": "medium",
+    "max_dar_tolerated": 4,
+    "notes": "MMAE is hydrophobic; DAR >4 increases aggregation risk."
+  },
+  "conjugation": {
+    "method": "cysteine_engineered",
+    "dar_control": "tight",
+    "expected_dar": "~2",
+    "site_heterogeneity": "low",
+    "stability": "high",
+    "notes": "Engineered cysteines provide homogeneous site-specific conjugation."
+  },
+  "overall_risk": "low",
+  "dar_mismatch_warning": null,
+  "conjugation_sites": null,
+  "summary": "Low overall risk. Linker and conjugation method are well-matched. Payload hydrophobicity is manageable at DAR 4."
+}
+```
+
+---
+
+## Fetch reference catalogues
+
+`GET /v1/adc-designs/catalogue`
+
+Returns the built-in payload and linker reference catalogues. This is static server-side reference data — no database reads and no org scoping. You can use this endpoint to populate design-builder UI components or validate inputs before submission.
+
+<Note>
+  The catalogue endpoint still requires a bearer token.
+</Note>
+
+<CodeGroup>
+
+```bash curl
+curl https://api.kallima.bio/v1/adc-designs/catalogue \
+  -H "Authorization: Bearer ab_your_token_here"
+```
+
+</CodeGroup>
+
+```json Response (200 OK)
+{
+  "payloads": {
+    "MMAE": {
+      "class": "auristatin",
+      "mechanism": "Tubulin polymerization inhibitor",
+      "clogp": 4.0,
+      "max_dar_tolerated": 4
+    },
+    "DXd": {
+      "class": "camptothecin_analog",
+      "mechanism": "Topoisomerase I inhibitor",
+      "clogp": 1.8,
+      "max_dar_tolerated": 8
+    }
+  },
+  "linkers": {
+    "mc-vc-PAB": {
+      "type": "cleavable_peptide",
+      "release_trigger": "cathepsin B",
+      "plasma_stability": "high",
+      "bystander_effect": true
+    },
+    "SMCC": {
+      "type": "non_cleavable_thioether",
+      "release_trigger": "lysosomal degradation",
+      "plasma_stability": "very high",
+      "bystander_effect": false
+    }
+  }
+}
+```
+
+---
+
+## Linker types
+
+| Value | Description |
+|-------|-------------|
+| `cleavable_peptide` | Enzymatically cleaved (e.g. by cathepsin B in lysosomes). Releases free payload inside target cells. |
+| `cleavable_disulfide` | Reduced by intracellular glutathione. Releases payload in reducing environments. |
+| `cleavable_ph` | Hydrolyzed at endosomal pH (~5.5). |
+| `non_cleavable_thioether` | Stable bond; payload released only by lysosomal antibody degradation. |
+| `non_cleavable_amide` | Amide bond; high plasma stability, requires antibody degradation for release. |
+| `self_immolative` | Contains a spacer that undergoes spontaneous elimination after initial cleavage. |
+| `custom` | Non-standard linker; rule-based analysis uses conservative defaults. |
+
+## Conjugation methods
+
+| Value | DAR control | Notes |
+|-------|-------------|-------|
+| `lysine_native` | Heterogeneous | Reacts with up to ~80 lysines; high load heterogeneity. |
+| `cysteine_native` | Moderate | Reacts with reduced interchain disulfide cysteines; ~4 sites. |
+| `cysteine_engineered` | Tight | Engineered Cys at defined positions; homogeneous DAR. |
+| `sortase` | Tight | Enzyme-mediated C-terminal ligation; site-specific. |
+| `spytag` | Tight | SpyTag/SpyCatcher isopeptide bond; site-specific and covalent. |
+| `other` | Variable | Non-standard method; rule-based analysis uses conservative defaults. |
